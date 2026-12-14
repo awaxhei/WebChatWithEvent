@@ -76,10 +76,12 @@ object Api {
         }
     }
 
-    /** 新会话：生活继续。后端默认继承上一段生活的家、人、记忆、近况和时钟。 */
-    fun newConversation(ctx: Context): String {
+    /** 新会话：生活继续。默认继承最近一段生活；传 fromConv 就从当前正在看的这段继续。 */
+    fun newConversation(ctx: Context, fromConv: String = ""): String {
+        val body = JSONObject()
+        if (fromConv.isNotBlank()) body.put("from_conversation_id", fromConv)
         val req = builder(ctx, "/api/history/new")
-            .post(JSONObject().toString().toRequestBody(JSON_MEDIA)).build()
+            .post(body.toString().toRequestBody(JSON_MEDIA)).build()
         client.newCall(req).execute().use { resp ->
             return parse(resp, resp.body?.string().orEmpty()).optString("id")
         }

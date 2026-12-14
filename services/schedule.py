@@ -117,15 +117,40 @@ def _parse(raw):
 
 
 def _generate(db, conv_id, day, deepseek, api_key=None):
-    """让模型排一天：尤夏 + 青梅各自的作息"""
+    """让模型排一天：尤夏 + 青梅各自的作息
+
+    星期按**目标那一天**算（以前用今天，离线回补过去/未来几天时周末会被排成课表）；
+    日期从这段生活的起始日推，跨会话继承后也不会错位。
+    """
     import datetime
 
+    today = datetime.date.today()
+    target = today + datetime.timedelta(days=max(0, int(day)))
+    try:
+        started = db.get_life_start_date(conv_id) if hasattr(db, "get_life_start_date") else ""
+        if started:
+            target = datetime.date.fromisoformat(started[:10]) + datetime.timedelta(days=int(day))
+    except Exception:
+        target = today + datetime.timedelta(days=max(0, int(day)))
     info = [
         f"【故事日】第 {day + 1} 天",
-        f"【真实星期】周{'一二三四五六日'[datetime.datetime.now().weekday()]}",
+        f"【真实日期】{target.isoformat()}（周{'一二三四五六日'[target.weekday()]}）",
     ]
+    # 你们之间记着的事（面试、约定、还没做完的事）比旧的事件解读更值得排进日程
     try:
-        recent = db.get_recent_events(conv_id, limit=5)
+        import services.life as life_mod
+        notes = life_mod.notes_payload(db, conv_id)
+        facts, threads = notes.get("facts") or [], notes.get("threads") or []
+        open_threads = [t.get("text") for t in threads if t.get("status") == "open"]
+        if facts or open_threads:
+            info.append("【你们之间】")
+            for t in (open_threads + facts)[:6]:
+                info.append(f"- {t}")
+    except Exception:
+        pass
+    try:
+        recent = [e for e in db.get_life_events(conv_id, limit=8)
+                  if (e.get("tier") or "") != "self"][-5:]
     except Exception:
         recent = []
     if recent:
@@ -212,6 +237,37 @@ def block_at(db, conv_id, minutes, who="yuxia", deepseek=None, api_key=None):
             return b
     return {"activity": "空着", "location": "", "reply": "free",
             "enterable": True, "tag": "other", "start": 0, "end": 0}
+
+
+def cached_block_at(db, conv_id, minutes, who="yuxia"):
+    """只看**已经生成并落库**的当天日程；没有缓存就返回 None。
+
+    日程轨道同步（life_tick）用它：兜底模板只作聊天背景，不拿来搬人——
+    否则模型还没排好班，她就被一份假课表搬来搬去。
+    """
+    day = day_of(minutes)
+    try:
+        cached = db.get_day_schedule(conv_id, day)
+    except Exception:
+        return None
+    if not cached:
+        return None
+    try:
+        data = json.loads(cached)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    m = int(minutes) % (24 * 60)
+    for b in (data.get(who) or []):
+        if not isinstance(b, dict):
+            continue
+        try:
+            if int(b.get("start", -1)) <= m < int(b.get("end", -1)):
+                return b
+        except Exception:
+            continue
+    return None
 
 
 def blocks_between(db, conv_id, from_minutes, to_minutes, who="yuxia",

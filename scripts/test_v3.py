@@ -554,6 +554,10 @@ def test_migration():
             bogus_npc = conn.execute(
                 "SELECT COUNT(*) FROM npcs WHERE status='active'"
                 " AND (name LIKE '%尤夏%' OR name LIKE '%青梅%')").fetchone()[0]
+            missing_dates = conn.execute(
+                "SELECT COUNT(*) FROM conversations"
+                " WHERE (life_start_date IS NULL OR life_start_date='')"
+                "   AND created_at IS NOT NULL AND created_at<>''").fetchone()[0]
         finally:
             conn.close()
 
@@ -564,6 +568,9 @@ def test_migration():
         check("stickers 表已创建", "stickers" in tables)
         check("v19 生活记忆表已创建", "life_notes" in tables)
         check("v19 迁移清理了误建的『尤夏』NPC", bogus_npc == 0, str(bogus_npc))
+        check("v20 新增生活起始日/日程时段字段",
+              "life_start_date" in cols and "schedule_sync_key" in cols)
+        check("v20 老会话生活起始日已回填", missing_dates == 0, str(missing_dates))
 
         convs = db.get_conversations(1)
         check("旧会话数据仍在", len(convs) >= 1)

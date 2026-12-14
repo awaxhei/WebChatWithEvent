@@ -584,6 +584,11 @@ def _do_move(db, conv_id, decision, yuxia_loc, now_minutes):
                  "她自己走开了。", "active",
                  story_time=clock.format_time(now_minutes),
                  tier=world_context.SELF_TIER)
+    try:
+        import services.life_tick as life_tick
+        life_tick.mark_current_block(db, conv_id, now_minutes)
+    except Exception:
+        pass
     db.push_autonomy(conv_id, {"action": "move", "text": f"去了{new_loc}", "at": time.time(),
                                "at_minutes": int(now_minutes)},
                      keep=_TAIL_KEEP)
@@ -618,6 +623,11 @@ def _do_lead(db, conv_id, decision, yuxia_loc, now_minutes):
                  "她拉着人一起换了地方。", "active",
                  story_time=clock.format_time(now_minutes),
                  tier=world_context.SELF_TIER)
+    try:
+        import services.life_tick as life_tick
+        life_tick.mark_current_block(db, conv_id, now_minutes)
+    except Exception:
+        pass
     db.push_autonomy(conv_id, {"action": "lead", "text": f"带青梅去了{new_loc}",
                                "at": time.time(), "at_minutes": int(now_minutes)},
                      keep=_TAIL_KEEP)

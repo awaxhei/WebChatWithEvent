@@ -105,8 +105,13 @@ def new_conversation():
     fresh = bool(data.get("fresh"))
     source = ""
     if not fresh:
+        # 从当前正在看的这段生活继续（老会话也能被选作「这一段」）；没指定就用最近的
+        requested = str(data.get("from_conversation_id") or "").strip()
         try:
-            source = db.get_life_source(request.user_id)
+            if requested and db.conversation_belongs_to(requested, request.user_id):
+                source = requested
+            else:
+                source = db.get_life_source(request.user_id)
         except Exception as e:
             print(f"[生活] 查找上一段生活失败: {e}")
     conv = db.create_conversation(request.user_id)

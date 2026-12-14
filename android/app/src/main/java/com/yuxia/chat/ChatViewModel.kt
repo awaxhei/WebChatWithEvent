@@ -166,7 +166,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             state = state.copy(busy = true, error = null)
             try {
-                val id = withContext(Dispatchers.IO) { Api.newConversation(app) }
+                // 正在看哪一段，就从哪一段继续（旧会话也能被选作「这一段」）；没有就看最近一段
+                val from = state.convId
+                val id = withContext(Dispatchers.IO) { Api.newConversation(app, from) }
                 state = state.copy(busy = false)
                 openConversation(id)
             } catch (e: Exception) {

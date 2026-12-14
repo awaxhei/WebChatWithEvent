@@ -240,6 +240,12 @@ class ChatDB:
                 ("checkpoint_upto", "INTEGER DEFAULT 0"),
                 # v19：上一次提炼生活记忆时，玩家已经说了多少句（攒够几句再提炼一次）
                 ("life_notes_upto_user", "INTEGER DEFAULT 0"),
+                # v20：这段生活从哪天开始（真实日期，用来按目标日排日程 / 显示真实日期）。
+                # 新会话继承上一段生活时一起带走；老会话回填为创建日。
+                ("life_start_date", "TEXT DEFAULT ''"),
+                # v20：当前日程时段已经对齐过/由玩家手动改过位置时记下的 key；
+                # 同一个时段内不再用日程覆盖她的位置（陪青梅、翘课、被带走都算数）。
+                ("schedule_sync_key", "TEXT DEFAULT ''"),
             ]:
                 try:
                     conn.execute(f"ALTER TABLE conversations ADD COLUMN {col} {ddl}")
@@ -334,6 +340,17 @@ class ChatDB:
                     conn.execute("PRAGMA user_version=19")
             except Exception:
                 pass
+            # v20：生活起始日回填 + 日程轨道字段。老会话以创建日为生活第 1 天；
+            # 新会话和继承会话在创建/继承时写入。
+            try:
+                if version < 20:
+                    conn.execute(
+                        "UPDATE conversations SET life_start_date=substr(created_at,1,10)"
+                        " WHERE (life_start_date IS NULL OR life_start_date='')"
+                        "   AND created_at IS NOT NULL AND created_at<>''")
+                    conn.execute("PRAGMA user_version=20")
+            except Exception:
+                pass
 
             # v7：早期自主行动事件没有 tier 标记，按"misc + completed"回填成 self，
             # 否则她自己的动作会被当成"世界发生的事"喂回给她（AI C 产出的 misc 都是 active）
@@ -389,8 +406,11 @@ class ChatDB:
     # ----- 会话 (user_id 隔离) -----
     def create_conversation(self, user_id):
         conv_id = uuid.uuid4().hex[:12]
+        today = datetime.now().strftime("%Y-%m-%d")
         with self._get_conn() as conn:
-            conn.execute("INSERT INTO conversations(id, user_id) VALUES(?,?)", (conv_id, user_id))
+            conn.execute(
+                "INSERT INTO conversations(id, user_id, life_start_date) VALUES(?,?,?)",
+                (conv_id, user_id, today))
         return conv_id
 
     def get_conversations(self, user_id):
@@ -484,6 +504,7 @@ class ChatDB:
                 " contact_level=?, contact_at=?,"
                 " last_random_event_minutes=?, speed=?, reply_latency=?,"
                 " events_initialized=1, life_notes_upto_user=0,"
+                " life_start_date=?, schedule_sync_key=?,"
                 " last_seen_at=?, last_user_at=0, last_yuxia_at=0, autonomy_tail='[]',"
                 " context_brief='', context_brief_turn=0,"
                 " context_checkpoint='', checkpoint_upto=0, phone_read_id=0, paused=0"
@@ -496,6 +517,7 @@ class ChatDB:
                  int(src["contact_level"] or 0), int(src["contact_at"] or 0),
                  int(src["last_random_event_minutes"] or 0), int(src["speed"] or 3),
                  float(src["reply_latency"] or 0),
+                 src["life_start_date"] or "", src["schedule_sync_key"] or "",
                  now_ts, dst_conv))
             moved = conn.total_changes
         return moved
@@ -514,6 +536,37 @@ class ChatDB:
             except ValueError:
                 continue
         return None
+
+    def get_life_start_date(self, conv_id):
+        """这段生活的真实起始日（YYYY-MM-DD）；老数据回退到创建日。"""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT life_start_date, created_at FROM conversations WHERE id=?",
+                (conv_id,)).fetchone()
+        if not row:
+            return ""
+        raw = (row["life_start_date"] or "").strip()
+        if not raw:
+            raw = (row["created_at"] or "").strip()[:10]
+        return raw[:10]
+
+    def set_life_start_date(self, conv_id, date_str):
+        with self._get_conn() as conn:
+            conn.execute("UPDATE conversations SET life_start_date=? WHERE id=?",
+                         (str(date_str or "")[:10], conv_id))
+
+    def get_schedule_sync_key(self, conv_id):
+        """当前已处理/手动改过的日程时段 key；同一时段内不用日程覆盖她。"""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT schedule_sync_key FROM conversations WHERE id=?",
+                (conv_id,)).fetchone()
+        return (row["schedule_sync_key"] or "") if row else ""
+
+    def set_schedule_sync_key(self, conv_id, key):
+        with self._get_conn() as conn:
+            conn.execute("UPDATE conversations SET schedule_sync_key=? WHERE id=?",
+                         (str(key or "")[:120], conv_id))
 
     def delete_conversation(self, conv_id):
         with self._get_conn() as conn:

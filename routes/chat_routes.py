@@ -30,8 +30,8 @@ from core.auth import require_auth, ensure_conversation_owner, request_api_key
 from core.database import ChatDB
 from core.deepseek_client import DeepSeekClient
 from services import (
-    autonomy, checkpoint, entities, intimacy, life, npc, offline, schedule,
-    time_keeper, world_context, state_engine,
+    autonomy, checkpoint, entities, intimacy, life, life_tick, npc, offline,
+    schedule, time_keeper, world_context, state_engine,
 )
 from services.event_engine import _run_random_event, should_run_random_event
 from config import (
@@ -535,6 +535,10 @@ def _scene_payload(conv_id, api_key):
     view["sync_at"] = time.time()
     view["unread"] = db.get_phone_unread(conv_id)
     view["paused"] = db.is_paused(conv_id)
+    try:
+        view["life_start_date"] = db.get_life_start_date(conv_id)
+    except Exception:
+        view["life_start_date"] = ""
     # 她的心情（界面头像画成对应的颜文字）与行动速度
     try:
         view["mood"] = db.get_yuxia_mood(conv_id) or MOOD_DEFAULT
@@ -646,6 +650,15 @@ def chat():
                 user_message = system_text.move_together(target)
                 moved = True
                 moved_together = True
+
+    # v8.1：先按时段对齐她的位置（只认已缓存的日程；在一起/手动带走过的不动）。
+    # 放在 /带、/去 之后：一起走时已经同处一地，不会被课表拉走。
+    sched_move = None
+    try:
+        sched_move = life_tick.sync_for_request(
+            db, conv_id, time_keeper.init_clock(db, conv_id))
+    except Exception as e:
+        print(f"[生活轨道] 同步跳过: {e}")
 
     # 你离开的这段时间她也在过日子：先结算，再回你这句话
     try:
@@ -831,6 +844,12 @@ def chat():
                     "jump": keyword_jump, "reason": "关键词规则" if keyword_jump else ""})
         if moved:
             yield _sse({"type": "scene_changed",
+                        "scene": _scene_payload(conv_id, api_key)})
+        # 她按今天的安排去了该去的地方（聊天中途跨了时段，或这一档还没对齐过）
+        if sched_move and sched_move.get("moved"):
+            yield _sse({"type": "autonomy", "action": "move", "scheduled": True,
+                        "content": f"尤夏去了{sched_move['to']}",
+                        "location": sched_move["to"],
                         "scene": _scene_payload(conv_id, api_key)})
 
         # 到点了：先让世界说一句她睡着了，再接她的回应。
@@ -1147,6 +1166,11 @@ def get_scene(conv_id):
     denied = ensure_conversation_owner(db, conv_id, request.user_id)
     if denied:
         return denied
+    # v8.1：打开界面时如果跨了日程时段，她可能已经按今天的安排去了别处
+    try:
+        life_tick.sync_for_request(db, conv_id, time_keeper.init_clock(db, conv_id))
+    except Exception as e:
+        print(f"[生活轨道] 场景同步跳过: {e}")
     # v19：打开界面/刷新场景不再更新 last_seen。以前一进页面就 touch，
     # 接着 /api/chat 再算「你离开了多久」时 gap 已被清零，离线结算永远不发生。
     # last_seen 只由「用户真的开口」（/api/chat）与离线结算推进。
@@ -1190,6 +1214,10 @@ def move(conv_id):
         if not name:
             return jsonify({"error": "地点名不合法"}), 400
         _log_move(conv_id, "both", from_yuxia, name, created)
+        try:
+            life_tick.mark_current_block(db, conv_id, time_keeper.init_clock(db, conv_id))
+        except Exception:
+            pass
         payload = _scene_payload(conv_id, request_api_key())
         payload["created"] = created
         payload["together"] = True
@@ -1209,6 +1237,12 @@ def move(conv_id):
         db.set_player_location(conv_id, name)
 
     _log_move(conv_id, who, from_yuxia if who == "yuxia" else from_player, name, created)
+    if who == "yuxia":
+        # 手动把她放到别处：这一档日程不再把她拉回去，下个时段再跟安排
+        try:
+            life_tick.mark_current_block(db, conv_id, time_keeper.init_clock(db, conv_id))
+        except Exception:
+            pass
 
     payload = _scene_payload(conv_id, request_api_key())
     payload["created"] = created
@@ -1419,6 +1453,12 @@ def idle(conv_id):
 
     api_key = request_api_key()
     now = time_keeper.init_clock(db, conv_id)
+    # v8.1：跨了日程时段就先让她走到该在的地方；然后再结算离开期间、再考虑主动说话。
+    sched_move = None
+    try:
+        sched_move = life_tick.sync_for_request(db, conv_id, now)
+    except Exception as e:
+        print(f"[生活轨道] idle 同步跳过: {e}")
     # 你不在的时候她照样过：按日程段结算这段时间，顺便把她发的消息落库。
     # 先算 gap、再结算、最后才推进 presence（顺序反了 gap 会变 0，永远不结算）。
     # 无论结算出几条消息，这一大段都算交代过了，别每 20 秒重试一次模型。
@@ -1441,18 +1481,27 @@ def idle(conv_id):
     # 不再传缓存的情境叙述：自主行动的提示词自己现取事实（时间/地点/日程/记忆/事件）。
     acted = autonomy.maybe_act(db, conv_id, deepseek, now, "",
                                api_key=api_key, msg_count=msg_count, idle=True)
+    sched_moved = bool(sched_move and sched_move.get("moved"))
+    if not acted and sched_moved:
+        # 她按今天的安排去了别处：当成一次「她自己动了」，前端会更新场景并播一句
+        acted = {"action": "move", "text": "", "channel": "",
+                 "location": sched_move["to"], "visible": True, "scheduled": True}
     now_after = time_keeper.init_clock(db, conv_id)
     payload = {"acted": bool(acted), "action": (acted or {}).get("action"),
                "text": (acted or {}).get("text", ""),
                "channel": (acted or {}).get("channel", ""),
                "location": (acted or {}).get("location", ""),
                "visible": (acted or {}).get("visible", True),
+               "scheduled": bool((acted or {}).get("scheduled") or sched_moved),
                # 时钟一直在走：哪怕她这次什么都没做，客户端也要拿到最新时间
                "story_time": clock.format_time(now_after),
                "story_minutes": now_after,
                "sync_at": time.time(),
                "unread": db.get_phone_unread(conv_id)}
     if acted and acted.get("action") in ("move", "lead"):
+        payload["scene"] = _scene_payload(conv_id, api_key)
+    elif sched_moved:
+        # 日程搬了人 + 她同时说了句话：也把新场景回传，别让位置标签停在旧地方
         payload["scene"] = _scene_payload(conv_id, api_key)
     if acted and acted.get("action") == "act":
         payload["events"] = db.get_life_events(conv_id, limit=50)
@@ -1483,6 +1532,19 @@ def atmosphere(conv_id):
             return
         all_messages = db.get_messages(conv_id)
         now = time_keeper.init_clock(db, conv_id)
+
+        # v8.1：跨时段了就先让她走到今天的安排上（在一起/手动带走过的不动）
+        try:
+            sched_move = life_tick.sync_for_request(db, conv_id, now)
+        except Exception as e:
+            print(f"[生活轨道] atmosphere 同步跳过: {e}")
+            sched_move = None
+        if sched_move and sched_move.get("moved"):
+            yield _sse({"type": "scene_changed",
+                        "scene": _scene_payload(conv_id, api_key)})
+            yield _sse({"type": "autonomy", "action": "move", "scheduled": True,
+                        "content": f"尤夏去了{sched_move['to']}",
+                        "location": sched_move["to"]})
 
         if not is_push_cmd and time_keeper.should_observe(msg_count):
             recent = "\n".join(

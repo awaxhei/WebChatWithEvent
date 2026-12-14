@@ -464,8 +464,15 @@ class ChatManager {
     async ensureConversation() {
         if (this.currentConvId) return this.currentConvId;
         try {
-            // 新会话默认继承上一段生活：家、人、记忆、近况和时钟都接着来
-            const res = await authFetch('/api/history/new', { method: 'POST' });
+            // 新会话默认继承上一段生活：家、人、记忆、近况和时钟都接着来。
+            // 如果玩家是在某段旧日子上点「新会话」，就接着那一段（而不是最近那段）。
+            const body = {};
+            if (this._lifeSource) body.from_conversation_id = this._lifeSource;
+            this._lifeSource = '';
+            const res = await authFetch('/api/history/new', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
             const data = await res.json();
             if (data && data.id) {
                 this.currentConvId = data.id;
@@ -985,6 +992,7 @@ class ChatManager {
 
     async loadConversation(convId) {
         this.currentConvId = convId;
+        this._lifeSource = '';
         this._rememberConv(convId);
         this._lastRenderedCount = 0;
         this.messagesContainer.innerHTML = '';
@@ -1076,7 +1084,9 @@ class ChatManager {
     }
 
     newConversation() {
-        // 新会话 = 生活继续：只把聊天翻到新的一页，家、人、记忆和近况都还在
+        // 新会话 = 生活继续：只把聊天翻到新的一页，家、人、记忆和近况都还在。
+        // 记住刚才在看的是哪一段生活：如果它是某段旧日子，就从那一段继续。
+        if (this.currentConvId) this._lifeSource = this.currentConvId;
         this.currentConvId = '';
         this._rememberConv('');
         this.messagesContainer.innerHTML = '';
@@ -2097,6 +2107,8 @@ class EmotionAssistant {
                 }
                 return;
             }
+            // 她按日程换了地方 + 同时说了句话：先把场景更新掉，别让位置停在旧地方
+            if (data.scene) cm.applyScene(data.scene);
             if (data.action === 'move') {
                 cm._addWorldNarration(data.location ? '尤夏去了' + data.location : '尤夏走开了', 'low');
                 if (data.scene) cm.applyScene(data.scene);

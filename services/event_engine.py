@@ -267,6 +267,19 @@ def _run_random_event(conv_id, db: ChatDB, deepseek: DeepSeekClient,
             return None
         event_loc = event_loc or yuxia_loc
 
+        # v8.1：没有后果的 medium/high 一律降级成 low（只是环境里响了一声）。
+        # 真实生活里的「小意外」要么改了东西/状态/人，要么就别装成大事。
+        has_change = (
+            bool(str(random_event.get("state") or "").strip())
+            or any(isinstance(x, dict) and x.get("名字") for x in (random_event.get("objects") or []))
+            or any(isinstance(x, dict) and x.get("名字") for x in (random_event.get("people") or []))
+        )
+        if tier in ("medium", "high", "major") and not has_change:
+            print(f"[随机事件] 没有后果的 {tier} 事件降级为 low："
+                  f"{str(random_event.get('title') or '')[:16]}")
+            random_event["intensity_requested"] = tier
+            tier = "low"
+
         # 私人空间（家/房间）不会有人进来。模型偶尔还是会写敲门、快递、邻居，
         # 这里直接丢掉——这不是内容审查，是"这个地点此刻根本没有人能进来"。
         try:

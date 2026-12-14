@@ -31,14 +31,25 @@ IDLE_DRIFT_MAX_MINUTES = 31 * 24 * 60
 
 
 def real_minutes(conv_id=None, db=None):
-    """此刻的真实时间换算成故事分钟：第 N 天（按会话建立那天起算）+ 当前钟点"""
+    """此刻的真实时间换算成故事分钟：第 N 天（按这段生活的起始日起算）+ 当前钟点。
+
+    新会话继承上一段生活时 life_start_date 一起带走，所以「第几天」不会因为
+    换了个聊天窗口就回到第一天；老会话回填为创建日。
+    """
     now = _dt.datetime.now()
     day_index = 0
     if db is not None and conv_id:
         try:
-            created = db.get_conversation_created_at(conv_id)
-            if created:
-                day_index = max(0, (now.date() - created.date()).days)
+            started = ""
+            if hasattr(db, "get_life_start_date"):
+                started = db.get_life_start_date(conv_id) or ""
+            if started:
+                base = _dt.date.fromisoformat(started[:10])
+            else:
+                created = db.get_conversation_created_at(conv_id)
+                base = created.date() if created else None
+            if base:
+                day_index = max(0, (now.date() - base).days)
         except Exception:
             day_index = 0
     return day_index * 1440 + now.hour * 60 + now.minute
