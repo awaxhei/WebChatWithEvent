@@ -18,6 +18,7 @@ from core.database import ChatDB
 from core.deepseek_client import DeepSeekClient
 from config import (
     EVENT_PROMPT, CHARACTER_NAME, EVENT_AI_INTERVAL, RANDOM_EVENT_BASE_PROB,
+    RANDOM_EVENT_MAX_PROB, EVENT_AUTO_SUMMARY_ENABLED,
     RANDOM_EVENT_TIERS, RANDOM_EVENT_TIER_GUIDE,
     RANDOM_EVENT_COOLDOWN_MINUTES, RANDOM_EVENT_INTIMATE_COOLDOWN_MINUTES,
 )
@@ -130,16 +131,18 @@ def _parse_event_json(raw_text):
 # ──────────────────────────────────────────────
 
 def should_run_random_event(msg_count, is_push_cmd, db=None, conv_id="", now_minutes=0):
-    """偶然事件概率触发（带氛围门控）"""
+    """偶然事件概率触发（带氛围门控）
+
+    v19：真实生活里大多数时候什么都没发生。基础概率 3.5%，随对话略升，
+    封顶 8%，并且两次之间至少隔 90 故事分钟；动作模式也不再额外加概率。
+    """
     if db is not None and conv_id:
         allowed, reason = event_gate(db, conv_id, now_minutes, is_push_cmd)
         if not allowed:
             print(f"[随机事件] 这次不安排：{reason}")
             return False
-    if is_push_cmd:
-        return random.random() < 0.5
-    adjusted = RANDOM_EVENT_BASE_PROB + (msg_count * 0.005)
-    return random.random() < min(adjusted, 0.35)
+    adjusted = RANDOM_EVENT_BASE_PROB + (msg_count * 0.003)
+    return random.random() < min(adjusted, RANDOM_EVENT_MAX_PROB)
 
 
 def detect_location_change(conv_id, db: ChatDB):
@@ -164,7 +167,14 @@ def detect_emotional_keywords(recent_messages):
 
 
 def should_run_event_summary(conv_id, db: ChatDB, is_push_cmd, msg_count, recent_messages):
-    """事件总结智能触发"""
+    """事件总结智能触发
+
+    v19 起默认关闭：自动把相处提炼成 milestone / emotional_shift 是 AI 对关系的
+    解读，不是生活里发生的事；它会不断制造「剧情」，也会反复改写她对自己的叙述。
+    真实的生活记录由事件表负责（换地方、偶然小事、她离线时做的事）。
+    """
+    if not EVENT_AUTO_SUMMARY_ENABLED:
+        return False
     if is_push_cmd:
         return True
     if detect_location_change(conv_id, db):
@@ -270,16 +280,20 @@ def _run_random_event(conv_id, db: ChatDB, deepseek: DeepSeekClient,
                 print(f"[随机事件] 私人空间里不安排外人进入，丢弃：{text[:24]}")
                 return None
 
-        # 车轱辘事件：同一件事（汤溢了、风把叶子吹到窗上）不要一次次重演
+        # 车轱辘事件：同一件事（汤溢了、风把叶子吹到窗上）不要一次次重演。
+        # v19：回看最近 20 条随机事件（猫叫春连出三次就是这么来的）。
         description = str(random_event.get("description") or "")
         try:
-            recent_random = [e for e in db.get_recent_events(conv_id, limit=20)
-                             if e.get("event_type") == "random"][-6:]
+            recent_random = [e for e in db.get_recent_events(conv_id, limit=40)
+                             if e.get("event_type") == "random"][-20:]
         except Exception:
             recent_random = []
         for old in recent_random:
-            if difflib.SequenceMatcher(None, description,
-                                        old.get("description") or "").ratio() > 0.7:
+            old_desc = old.get("description") or ""
+            if (difflib.SequenceMatcher(None, description, old_desc).ratio() > 0.62
+                    or difflib.SequenceMatcher(
+                        None, random_event.get("title") or "",
+                        old.get("title") or "").ratio() > 0.72):
                 print(f"[随机事件] 和刚才那件太像，丢弃：{description[:20]}")
                 return None
 

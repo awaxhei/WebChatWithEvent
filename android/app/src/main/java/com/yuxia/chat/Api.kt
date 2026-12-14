@@ -76,6 +76,7 @@ object Api {
         }
     }
 
+    /** 新会话：生活继续。后端默认继承上一段生活的家、人、记忆、近况和时钟。 */
     fun newConversation(ctx: Context): String {
         val req = builder(ctx, "/api/history/new")
             .post(JSONObject().toString().toRequestBody(JSON_MEDIA)).build()
@@ -116,29 +117,9 @@ object Api {
         }
     }
 
-    /** 故事进展：事件列表 + 故事时间 */
+    /** 近况：真实发生过的事 + 她记着的事（life_notes）+ 故事时间 */
     fun events(ctx: Context, conv: String): JSONObject {
         val req = builder(ctx, "/api/events/$conv").get().build()
-        client.newCall(req).execute().use { resp ->
-            return parse(resp, resp.body?.string().orEmpty())
-        }
-    }
-
-    /** 拨时间（只往前走，服务端最多允许 +3 天） */
-    fun setTime(ctx: Context, conv: String, hour: Int, minute: Int): JSONObject {
-        val body = JSONObject().put("hour", hour).put("minute", minute)
-        val req = builder(ctx, "/api/time/$conv")
-            .post(body.toString().toRequestBody(JSON_MEDIA)).build()
-        client.newCall(req).execute().use { resp ->
-            return parse(resp, resp.body?.string().orEmpty())
-        }
-    }
-
-    /** 行动速度 1..5（等待期仍然是递增的，最长 20 秒） */
-    fun setSpeed(ctx: Context, conv: String, speed: Int): JSONObject {
-        val body = JSONObject().put("speed", speed)
-        val req = builder(ctx, "/api/speed/$conv")
-            .post(body.toString().toRequestBody(JSON_MEDIA)).build()
         client.newCall(req).execute().use { resp ->
             return parse(resp, resp.body?.string().orEmpty())
         }
@@ -250,12 +231,12 @@ object Api {
     /**
      * 发一条消息或一张表情包，边收边把事件交给 onEvent。
      * 事件类型：conv_id / chunk / story_time / scene_changed / yuxia_state /
-     *          world_narration / autonomy / npc / done
+     *          world_narration / autonomy / npc / life_notes / event_update / done
      */
     suspend fun streamChat(ctx: Context, payload: JSONObject, onEvent: (JSONObject) -> Unit) =
         stream(ctx, "/api/chat", payload, onEvent)
 
-    /** 一轮对话之后的世界推进（旁白、神态描写、她的自主行动） */
+    /** 一轮对话之后的生活侧更新（偶发小事、她的动作、近况与生活记忆） */
     suspend fun streamAtmosphere(ctx: Context, conv: String, msgCount: Int,
                                  onEvent: (JSONObject) -> Unit) =
         stream(ctx, "/api/atmosphere/$conv",

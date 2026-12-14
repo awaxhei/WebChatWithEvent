@@ -235,15 +235,24 @@ def blocks_between(db, conv_id, from_minutes, to_minutes, who="yuxia",
     return out[-limit:]
 
 
-def describe(db, conv_id, minutes, who="yuxia", deepseek=None, api_key=None):
-    """给提示词的一句话：她此刻在做什么"""
+def describe(db, conv_id, minutes, who="yuxia", deepseek=None, api_key=None,
+             actual_location=None):
+    """给提示词的一句话：她此刻在做什么。
+
+    日程是「原本的安排」，不是铁律：如果她此刻实际在别处（陪青梅、翘了、
+    提前回来），要明确告诉她以眼前为准，别让「在上课」和「在卧室」打架。
+    """
     b = block_at(db, conv_id, minutes, who, deepseek, api_key)
     if not b["activity"]:
         return ""
     suffix = {"asleep": "（睡着了）", "busy": "（忙，回消息会短、会慢）", "free": ""}
-    return (f"【此刻的日程】{b['activity']}"
+    line = (f"【此刻的日程】{b['activity']}"
             + (f"，在{b['location']}" if b["location"] else "")
             + suffix.get(b["reply"], ""))
+    if actual_location and b["location"] and actual_location != b["location"]:
+        line += (f"（这是今天的原安排；你此刻其实在{actual_location}，"
+                 "以眼前实际为准，可能是陪青梅、提前回来或翘了）")
+    return line
 
 
 def player_may_enter(db, conv_id, location, minutes, deepseek=None, api_key=None):

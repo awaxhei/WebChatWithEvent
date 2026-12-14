@@ -13,7 +13,7 @@ data class StickerItem(
     val caption: String,
 )
 
-/** 故事进展面板里的一条事件 */
+/** 近况面板里的一条生活近况 */
 data class EventItem(
     val id: Long,
     val type: String,
@@ -31,6 +31,21 @@ data class EventItem(
         get() = Regex("\\d{1,2}:\\d{2}").find(storyTime)?.value ?: ""
 }
 
+/** 她记着的事：还没做完的事、关于你的小事、最近留下的片段 */
+data class LifeThread(val text: String, val status: String = "open")
+
+data class LifeNotes(
+    val facts: List<String> = emptyList(),
+    val threads: List<LifeThread> = emptyList(),
+    val moments: List<String> = emptyList(),
+) {
+    val openThreads: List<String>
+        get() = threads.filter { it.status != "done" && it.status != "completed" }.map { it.text }
+
+    val isEmpty: Boolean
+        get() = facts.isEmpty() && openThreads.isEmpty() && moments.isEmpty()
+}
+
 /** 聊天里的一行 */
 sealed interface Entry {
     /** 我说的（图片贴纸时 text 为空） */
@@ -43,10 +58,10 @@ sealed interface Entry {
     /** 她发的表情包 */
     data class HerSticker(val url: String) : Entry
 
-    /** 世界旁白（随机事件、换场景） */
+    /** 日常里偶发的小事（小插曲、换地方） */
     data class Narration(val text: String) : Entry
 
-    /** 玩家自己做的动作（「（青梅把窗关上。）」），不是世界事件 */
+    /** 玩家自己做的动作（「（青梅把窗关上。）」），不算近况 */
     data class PlayerAction(val text: String) : Entry
 
     /** 两人的动作神态描写 */
@@ -216,10 +231,11 @@ object Model {
             val item = array.optJSONObject(i) ?: continue
             val id = item.optString("id")
             if (id.isEmpty()) continue
+            val rawTitle = item.optString("title").ifBlank { "和尤夏的日子" }
             out.add(
                 ConvBrief(
                     id = id,
-                    title = item.optString("title").ifBlank { "和尤夏的故事" },
+                    title = if (rawTitle == "新对话") "新会话" else rawTitle,
                     updatedAt = item.optString("updated_at").ifBlank { item.optString("created_at") },
                 )
             )
@@ -256,7 +272,32 @@ object Model {
         return map
     }
 
-    /** /api/events 或 /api/history 里的事件数组 */
+    /** /api/events 或 /api/history 里的 life_notes：她记着的事 */
+    fun lifeNotes(obj: JSONObject): LifeNotes {
+        val notes = obj.optJSONObject("life_notes") ?: return LifeNotes()
+        fun strings(key: String): List<String> {
+            val arr = notes.optJSONArray(key) ?: return emptyList()
+            val out = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                val text = arr.optString(i).trim()
+                if (text.isNotEmpty()) out.add(text)
+            }
+            return out
+        }
+        val threads = ArrayList<LifeThread>()
+        notes.optJSONArray("threads")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val text = item.optString("text").trim()
+                if (text.isNotEmpty()) {
+                    threads.add(LifeThread(text, item.optString("status").ifBlank { "open" }))
+                }
+            }
+        }
+        return LifeNotes(facts = strings("facts"), threads = threads, moments = strings("moments"))
+    }
+
+    /** /api/events 或 /api/history 里的近况数组 */
     fun events(obj: JSONObject): List<EventItem> {
         val arr = obj.optJSONArray("events") ?: return emptyList()
         val out = ArrayList<EventItem>()

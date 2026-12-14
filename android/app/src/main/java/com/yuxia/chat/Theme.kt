@@ -40,7 +40,7 @@ object YuxiaColors {
     // 语义色（同样压低）
     val Error = Color(0xFFD98A94)
     val ErrorSoft = Color(0xFFFDECEE)
-    val Peach = Color(0xFFF5BFAA)          // 暖色事件标记
+    val Peach = Color(0xFFF5BFAA)          // 暖色近况标记
 }
 
 private val Light = lightColorScheme(

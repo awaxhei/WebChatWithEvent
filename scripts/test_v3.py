@@ -551,6 +551,9 @@ def test_migration():
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            bogus_npc = conn.execute(
+                "SELECT COUNT(*) FROM npcs WHERE status='active'"
+                " AND (name LIKE '%尤夏%' OR name LIKE '%青梅%')").fetchone()[0]
         finally:
             conn.close()
 
@@ -559,6 +562,8 @@ def test_migration():
         check("memories 表已创建", "memories" in tables)
         check("locations 表已创建", "locations" in tables)
         check("stickers 表已创建", "stickers" in tables)
+        check("v19 生活记忆表已创建", "life_notes" in tables)
+        check("v19 迁移清理了误建的『尤夏』NPC", bogus_npc == 0, str(bogus_npc))
 
         convs = db.get_conversations(1)
         check("旧会话数据仍在", len(convs) >= 1)

@@ -10,7 +10,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
-import androidx.compose.material3.Slider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +41,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -110,8 +108,6 @@ fun ChatScreen(vm: ChatViewModel) {
     var showStickers by remember { mutableStateOf(false) }
     var showLocations by remember { mutableStateOf(false) }
     var showEvents by remember { mutableStateOf(false) }
-    var showTimeDial by remember { mutableStateOf(false) }
-    var showSpeed by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -179,9 +175,8 @@ fun ChatScreen(vm: ChatViewModel) {
                     }
                 },
                 actions = {
-                    // 时间锚定真实世界之后不再手动拨动，这里就不再放入口
                     IconButton(onClick = { showEvents = true; vm.loadEvents() }) {
-                        Icon(Icons.Filled.ListAlt, contentDescription = "故事进展")
+                        Icon(Icons.Filled.ListAlt, contentDescription = "近况")
                     }
                     IconButton(onClick = { showLocations = true }) {
                         Icon(Icons.Filled.Place, contentDescription = "换地方")
@@ -189,7 +184,7 @@ fun ChatScreen(vm: ChatViewModel) {
                     IconButton(onClick = vm::togglePause) {
                         Icon(
                             if (s.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                            contentDescription = if (s.paused) "继续" else "暂停",
+                            contentDescription = if (s.paused) "让她回来" else "安静一会儿",
                         )
                     }
                     IconButton(onClick = { showPhone = true; vm.loadPhone() }) {
@@ -209,11 +204,7 @@ fun ChatScreen(vm: ChatViewModel) {
                                 onClick = { menuOpen = false; vm.refreshScene() },
                             )
                             DropdownMenuItem(
-                                text = { Text("行动速度：" + listOf("很慢", "偏慢", "正常", "偏快", "很快")[s.speed.coerceIn(1, 5) - 1]) },
-                                onClick = { menuOpen = false; showSpeed = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("动作模式（你来做一件事）：" + if (s.pushMode) "开" else "关") },
+                                text = { Text("动作模式（做一个动作）：" + if (s.pushMode) "开" else "关") },
                                 onClick = { menuOpen = false; vm.togglePushMode() },
                             )
                             DropdownMenuItem(
@@ -289,22 +280,10 @@ fun ChatScreen(vm: ChatViewModel) {
         )
     }
 
-    if (showSpeed) {
-        SpeedDialog(state = s, onClose = { showSpeed = false }, onChange = vm::setSpeed)
-    }
-
     if (showAbout) {
         val ctx = LocalContext.current
         val appBuild = remember { AppInfo.load(ctx) }
         AboutDialog(appBuild, s.backendBuild, onClose = { showAbout = false })
-    }
-
-    if (showTimeDial) {
-        TimeDialDialog(
-            state = s,
-            onClose = { showTimeDial = false },
-            onConfirm = { hour, minute -> vm.setTime(hour, minute) },
-        )
     }
 
     if (showPhone) {
@@ -511,7 +490,7 @@ private fun EntryRow(entry: Entry, baseUrl: String, currentFace: String = "(ᗜ 
             color = YuxiaColors.InkSoft,
         )
 
-        // 她的动作：带着她的小头像和名字，跟「世界旁白」分得开
+        // 她的动作：带着她的小头像和名字，跟「日常」里的偶发小事分得开
         is Entry.Action -> Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -545,7 +524,7 @@ private fun EntryRow(entry: Entry, baseUrl: String, currentFace: String = "(ᗜ 
     }
 }
 
-/** 世界旁白：居中的虚线小卡片，带「— 世界 —」标签（网页同款） */
+/** 日常里偶发的小事：居中的虚线小卡片（网页同款） */
 @Composable
 private fun WorldNarration(text: String) {
     Column(
@@ -553,7 +532,7 @@ private fun WorldNarration(text: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            "— 世界 —",
+            "— 日常 —",
             style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.sp, fontSize = 10.sp),
             color = YuxiaColors.InkFaint,
         )
@@ -711,7 +690,7 @@ private fun InputBar(
                         tint = YuxiaColors.Lavender,
                     )
                 }
-                // 故事推进模式：不扮演玩家说话，只推一把剧情
+                // 动作模式：这一轮你只做一个动作，不用说话
                 IconButton(onClick = onTogglePush) {
                     Icon(
                         Icons.Filled.AutoAwesome,
@@ -726,7 +705,7 @@ private fun InputBar(
                     placeholder = {
                         Text(
                             when {
-                                pushMode -> "你的动作…（留空＝轻轻碰一下）"
+                                pushMode -> "你的动作…（留空＝轻轻碰一下她）"
                                 coLocated -> "输入消息…"
                                 else -> "不在同一个地方，发消息给她…"
                             },
@@ -976,44 +955,6 @@ private fun StickerSheet(
             Spacer(Modifier.height(10.dp))
         }
     }
-}
-
-@Composable
-private fun SpeedDialog(
-    state: UiState,
-    onClose: () -> Unit,
-    onChange: (Int) -> Unit,
-) {
-    val labels = mapOf(1 to "很慢", 2 to "偏慢", 3 to "正常", 4 to "偏快", 5 to "很快")
-    var value by remember { mutableStateOf(state.speed.toFloat()) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        confirmButton = {
-            TextButton(onClick = { onChange(value.toInt()); onClose() }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
-        title = { Text("行动速度") },
-        text = {
-            Column {
-                Text(
-                    "她多久会自己接一句 / 动一下：${labels[value.toInt()] ?: "正常"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(6.dp))
-                Slider(
-                    value = value,
-                    onValueChange = { value = it },
-                    valueRange = 1f..5f,
-                    steps = 3,
-                )
-                Text(
-                    "等待期仍然是递增的（你刚说完话最容易动，之后越等越久），最长 20 秒。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-    )
 }
 
 @Composable

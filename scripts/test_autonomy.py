@@ -247,9 +247,11 @@ def main():
     check("预算用完时提示词里会说明",
           "已经动过手了" in llm14.last_user_msg, llm14.last_user_msg[-120:])
 
-    # 15) 时间窗过了、中间也说过话，就又能动手
+    # 15) 动手预算的时间窗过了、中间也说过话，就又能动手
+    #     （v19：动手窗口从 12 分钟放宽到 180 分钟——她不该一个人反复演家务）
     conv15 = fresh()
-    db.set_story_minutes(conv15, 620)
+    later_minutes = 600 + autonomy.AUTONOMY_ACT_WINDOW_MINUTES + 20
+    db.set_story_minutes(conv15, later_minutes)
     long_ago = time.time() - autonomy.AUTONOMY_AFTER_ACT_GRACE_SECONDS - 10
     db.set_last_user_at(conv15, long_ago - 10)
     db.push_autonomy(conv15, {"action": "act", "text": "叠好沙发上的毯子",
@@ -257,7 +259,7 @@ def main():
     db.push_autonomy(conv15, {"action": "speak", "text": "……毯子叠好了。",
                               "at": long_ago, "at_minutes": 604})
     stale = StubLLM('{"action": "act", "text": "把买回来的菜放进冰箱", "location": ""}')
-    acted15 = autonomy.maybe_act(db, conv15, stale, 620, "x", idle=True)
+    acted15 = autonomy.maybe_act(db, conv15, stale, later_minutes, "x", idle=True)
     check("过了时间窗可以重新动手", bool(acted15) and acted15["action"] == "act", str(acted15))
 
     # 16) 刚做完就说话（玩家还在），不再接着动手

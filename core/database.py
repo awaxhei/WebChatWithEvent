@@ -100,6 +100,26 @@ class ChatDB:
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
 
+                -- v19：生活记忆（关于青梅的事实 / 还没做完的事 / 值得留下的片段）
+                -- 和 memories 的区别：memories 是逐条对话流水，life_notes 是提炼过、
+                -- 之后还会用到的「你们之间」的事；对话主模型读的是这一张表。
+                CREATE TABLE IF NOT EXISTS life_notes (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id TEXT NOT NULL,
+                    kind            TEXT NOT NULL DEFAULT 'fact'
+                                    CHECK(kind IN ('fact','thread','moment')),
+                    text            TEXT NOT NULL,
+                    status          TEXT NOT NULL DEFAULT 'open'
+                                    CHECK(status IN ('open','done')),
+                    importance      INTEGER DEFAULT 6,
+                    story_minutes   INTEGER DEFAULT 0,
+                    created_at      TEXT DEFAULT (datetime('now','localtime')),
+                    updated_at      TEXT DEFAULT (datetime('now','localtime')),
+                    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_life_notes_conv
+                    ON life_notes(conversation_id, kind, status);
+
                 -- v3：AI 小镇式记忆流（观察 / 反思 / 计划）
                 CREATE TABLE IF NOT EXISTS memories (
                     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -218,6 +238,8 @@ class ChatDB:
                 # v10：故事检查点（把掉出窗口的旧对话压缩成一份档案）+ 已压缩到第几条消息
                 ("context_checkpoint", "TEXT DEFAULT ''"),
                 ("checkpoint_upto", "INTEGER DEFAULT 0"),
+                # v19：上一次提炼生活记忆时，玩家已经说了多少句（攒够几句再提炼一次）
+                ("life_notes_upto_user", "INTEGER DEFAULT 0"),
             ]:
                 try:
                     conn.execute(f"ALTER TABLE conversations ADD COLUMN {col} {ddl}")
@@ -302,6 +324,16 @@ class ChatDB:
                     conn.execute("PRAGMA user_version=18")
             except Exception:
                 pass
+            # v19：生活记忆表 + 清理把「尤夏」自己当成第三人的旧 NPC。
+            # 以前玩家叫「尤夏尤夏」时，判别器把昵称建成了 NPC，甚至出现
+            # 一个叫「可爱尤夏」的第三人替她回话；这些不是别人，全部退场。
+            try:
+                if version < 19:
+                    conn.execute("UPDATE npcs SET status='gone'"
+                                 " WHERE name LIKE '%尤夏%' OR name LIKE '%青梅%'")
+                    conn.execute("PRAGMA user_version=19")
+            except Exception:
+                pass
 
             # v7：早期自主行动事件没有 tier 标记，按"misc + completed"回填成 self，
             # 否则她自己的动作会被当成"世界发生的事"喂回给她（AI C 产出的 misc 都是 active）
@@ -365,6 +397,108 @@ class ChatDB:
         with self._get_conn() as conn:
             rows = conn.execute("SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC", (user_id,)).fetchall()
         return [dict(r) for r in rows]
+
+    def get_life_source(self, user_id, exclude_id=""):
+        """新会话要接着过的那段生活：最近还在用的会话（优先有消息的）。"""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT c.id FROM conversations c"
+                " WHERE c.user_id=? AND c.id<>?"
+                "   AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id)"
+                " ORDER BY c.updated_at DESC LIMIT 1",
+                (user_id, exclude_id or "")).fetchone()
+            if not row:
+                row = conn.execute(
+                    "SELECT id FROM conversations WHERE user_id=? AND id<>?"
+                    " ORDER BY updated_at DESC LIMIT 1",
+                    (user_id, exclude_id or "")).fetchone()
+        return row["id"] if row else ""
+
+    def inherit_life(self, src_conv, dst_conv, now_minutes=0, now_ts=None):
+        """把一段生活搬到新会话：家、东西、人、记忆、时钟都继续，只有聊天窗口是新的。
+
+        以前「新对话」等于换一个平行世界：房间、妈妈、说好的事全没了。
+        现在只有消息是新的一页，生活本身接着过；要彻底重新开始得显式传 fresh。
+        返回搬过去的条目数（调试/测试用）。
+        """
+        now_ts = float(now_ts if now_ts is not None else time.time())
+        moved = 0
+        with self._get_conn() as conn:
+            src = conn.execute("SELECT * FROM conversations WHERE id=?", (src_conv,)).fetchone()
+            if not src:
+                return 0
+            # 地点 / 东西 / 人 / 日程：原样带过去
+            conn.execute(
+                "INSERT OR IGNORE INTO locations"
+                " (conversation_id, name, description, variants, private, created_at)"
+                " SELECT ?, name, description, variants, private, created_at FROM locations"
+                " WHERE conversation_id=?", (dst_conv, src_conv))
+            moved += conn.total_changes
+            conn.execute(
+                "INSERT OR IGNORE INTO props"
+                " (conversation_id, location, name, state, updated_at)"
+                " SELECT ?, location, name, state, updated_at FROM props"
+                " WHERE conversation_id=?", (dst_conv, src_conv))
+            conn.execute(
+                "INSERT INTO npcs(conversation_id, name, role, location, persona, status,"
+                " created_at, last_spoke_at, phone, declared, source)"
+                " SELECT ?, name, role, location, persona, status, created_at,"
+                " last_spoke_at, phone, declared, source FROM npcs"
+                " WHERE conversation_id=? AND status='active'"
+                "   AND name NOT LIKE '%尤夏%' AND name NOT LIKE '%青梅%'",
+                (dst_conv, src_conv))
+            conn.execute(
+                "INSERT OR IGNORE INTO day_schedules(conversation_id, day, payload, created_at)"
+                " SELECT ?, day, payload, created_at FROM day_schedules WHERE conversation_id=?",
+                (dst_conv, src_conv))
+            # 生活记忆整段带走；旧的逐句记忆只带值得留的那部分，作为过渡期的兜底
+            conn.execute(
+                "INSERT INTO life_notes(conversation_id, kind, text, status, importance,"
+                " story_minutes, created_at, updated_at)"
+                " SELECT ?, kind, text, status, importance, story_minutes, created_at, updated_at"
+                " FROM life_notes WHERE conversation_id=? ORDER BY id ASC",
+                (dst_conv, src_conv))
+            conn.execute(
+                "INSERT INTO memories(conversation_id, kind, text, importance, story_minutes,"
+                " embedding, meta, created_at)"
+                " SELECT ?, kind, text, importance, story_minutes, embedding, meta, created_at"
+                " FROM (SELECT * FROM memories WHERE conversation_id=?"
+                "       AND (kind='reflection' OR importance>=5) ORDER BY id DESC LIMIT 40)"
+                " ORDER BY id ASC", (dst_conv, src_conv))
+            # 最近发生过的真实生活（不搬旧的「故事进展」式解读事件）
+            conn.execute(
+                "INSERT INTO events(conversation_id, event_type, title, description, status,"
+                " story_time, tier, created_at)"
+                " SELECT ?, event_type, title, description, status, story_time, tier, created_at"
+                " FROM (SELECT * FROM events WHERE conversation_id=?"
+                "       AND (tier='self' OR event_type IN ('random','scene_change'))"
+                "       ORDER BY id DESC LIMIT 40)"
+                " ORDER BY id ASC", (dst_conv, src_conv))
+            # 会话状态：地点、她此刻在做什么、心情、接触程度、时钟都接着来
+            minutes = int(now_minutes or src["story_minutes"] or 0)
+            conn.execute(
+                "UPDATE conversations SET story_minutes=?, story_at=?,"
+                " current_location=?, player_location=?,"
+                " yuxia_activity=?, yuxia_activity_at=?,"
+                " yuxia_mood=?, yuxia_state=?, yuxia_state_at=?,"
+                " contact_level=?, contact_at=?,"
+                " last_random_event_minutes=?, speed=?, reply_latency=?,"
+                " events_initialized=1, life_notes_upto_user=0,"
+                " last_seen_at=?, last_user_at=0, last_yuxia_at=0, autonomy_tail='[]',"
+                " context_brief='', context_brief_turn=0,"
+                " context_checkpoint='', checkpoint_upto=0, phone_read_id=0, paused=0"
+                " WHERE id=?",
+                (minutes, now_ts,
+                 src["current_location"] or "", src["player_location"] or "",
+                 src["yuxia_activity"] or "", int(src["yuxia_activity_at"] or 0),
+                 src["yuxia_mood"] or "", src["yuxia_state"] or "",
+                 int(src["yuxia_state_at"] or 0),
+                 int(src["contact_level"] or 0), int(src["contact_at"] or 0),
+                 int(src["last_random_event_minutes"] or 0), int(src["speed"] or 3),
+                 float(src["reply_latency"] or 0),
+                 now_ts, dst_conv))
+            moved = conn.total_changes
+        return moved
 
     def get_conversation_created_at(self, conv_id):
         """会话建立的本地时间（故事时间按它算「第几天」）；读不出来返回 None"""
@@ -466,6 +600,19 @@ class ChatDB:
                                 " FROM events WHERE conversation_id=? ORDER BY id ASC LIMIT ?",
                                 (conv_id, limit)).fetchall()
         return [dict(r) for r in rows]
+
+    def get_life_events(self, conv_id, limit=50):
+        """真实发生过的事：换地方、偶然的小事、她离线/自己做的事。
+
+        旧版「故事总结器」自动生成的 milestone / emotional_shift 是 AI 对关系的解读，
+        不是生活里发生的事实；它们还留在库里，但不再当成「近况」展示和喂回给她。
+        """
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM events WHERE conversation_id=?"
+                " AND (tier='self' OR event_type IN ('random','scene_change'))"
+                " ORDER BY id DESC LIMIT ?", (conv_id, int(limit))).fetchall()
+        return [dict(r) for r in reversed(rows)]
 
     def get_recent_events(self, conv_id, limit=20):
         """最近 N 条事件（按时间正序返回）。
@@ -658,6 +805,91 @@ class ChatDB:
     def delete_memories(self, conv_id):
         with self._get_conn() as conn:
             conn.execute("DELETE FROM memories WHERE conversation_id=?", (conv_id,))
+
+    # ----- v19：生活记忆（关于青梅 / 还没做完的事 / 值得留下的片段） -----
+    def add_life_note(self, conv_id, kind, text, status="open", importance=6,
+                      story_minutes=0):
+        with self._get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO life_notes(conversation_id, kind, text, status, importance,"
+                " story_minutes) VALUES(?,?,?,?,?,?)",
+                (conv_id, kind, text, status, int(importance), int(story_minutes)))
+            return cur.lastrowid
+
+    def get_life_notes(self, conv_id, kind=None, status=None, limit=80):
+        where = ["conversation_id=?"]
+        args = [conv_id]
+        if kind:
+            where.append("kind=?")
+            args.append(kind)
+        if status:
+            where.append("status=?")
+            args.append(status)
+        args.append(int(limit))
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM life_notes WHERE " + " AND ".join(where) +
+                " ORDER BY id DESC LIMIT ?", args).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_life_note(self, note_id, status=None, text=None):
+        sets, args = [], []
+        if status:
+            sets.append("status=?")
+            args.append(status)
+        if text is not None:
+            sets.append("text=?")
+            args.append(text)
+        if not sets:
+            return 0
+        sets.append("updated_at=datetime('now','localtime')")
+        args.append(note_id)
+        with self._get_conn() as conn:
+            cur = conn.execute("UPDATE life_notes SET " + ", ".join(sets) +
+                               " WHERE id=?", args)
+            return cur.rowcount
+
+    def count_life_notes(self, conv_id, kind=None, status=None):
+        where = ["conversation_id=?"]
+        args = [conv_id]
+        if kind:
+            where.append("kind=?")
+            args.append(kind)
+        if status:
+            where.append("status=?")
+            args.append(status)
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM life_notes WHERE " + " AND ".join(where),
+                args).fetchone()
+        return int(row["c"]) if row else 0
+
+    def get_life_notes_marker(self, conv_id):
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT life_notes_upto_user FROM conversations WHERE id=?",
+                (conv_id,)).fetchone()
+        return int(row["life_notes_upto_user"] or 0) if row else 0
+
+    def set_life_notes_marker(self, conv_id, user_count):
+        with self._get_conn() as conn:
+            conn.execute(
+                "UPDATE conversations SET life_notes_upto_user=? WHERE id=?",
+                (int(user_count), conv_id))
+
+    def get_important_memories(self, conv_id, min_importance=5, limit=6):
+        """旧记忆流里值得留的具体片段：生活记忆还没提炼出来时的过渡兜底。
+
+        只取「发生过什么」的观察/事件（例如某件重要的事），不取反思——
+        旧反思多是「嘴硬/边界后退」这类心理点评，喂回主对话只会让她继续演人设。
+        """
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, kind, text, importance, story_minutes FROM memories"
+                " WHERE conversation_id=? AND kind='observation' AND importance>=?"
+                " ORDER BY importance DESC, id DESC LIMIT ?",
+                (conv_id, int(min_importance), int(limit))).fetchall()
+        return [dict(r) for r in rows]
 
     # ----- v3：表情包索引 -----
     def get_sticker(self, path):

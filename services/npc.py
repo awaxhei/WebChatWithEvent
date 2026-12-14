@@ -61,11 +61,16 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _is_bogus_name(name):
-    """不是"第三人"的名字：代词、她自己、或者根本不像名字（没有汉字）"""
+    """不是"第三人"的名字：代词、她自己、或者根本不像名字（没有汉字）
+
+    「可爱尤夏」「小尤夏」这类昵称也不是第三人——玩家叫的是她本人。
+    """
     n = (name or "").strip()
     if not n:
         return False
     if n in RESERVED_NAMES:
+        return True
+    if "尤夏" in n or "青梅" in n:
         return True
     return not _CJK_RE.search(n)
 
@@ -533,6 +538,8 @@ def present_block(db, conv_id, location):
         present = db.get_npcs(conv_id, location=location)
     except Exception:
         return ""
+    # 误建的她本人/昵称不当成现场第三人
+    present = [n for n in present if not _is_bogus_name(n.get("name"))]
     # 私人空间里只列剧情明确点名的人（妈妈、室友），
     # 偶然事件塞进来的临时人物、路边刷出来的路人都不会站在屋里
     if is_private(db, conv_id, location):

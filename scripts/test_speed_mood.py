@@ -99,7 +99,10 @@ def main():
         return need
 
     base_need = wait_at(0, 3)
-    check("默认速度第一段是 8 秒", base_need == 8, str(base_need))
+    check("默认速度第一段是 3 分钟", base_need == AUTONOMY_WAIT_FIRST_SECONDS,
+          str(base_need))
+    check("v19：默认至少等 180 秒，不再说完 8 秒就追一句",
+          base_need >= 180, str(base_need))
     slow_need = wait_at(0, 1)
     fast_need = wait_at(0, 5)
     check("调慢会等更久", slow_need > base_need, f"{slow_need} vs {base_need}")
@@ -112,7 +115,8 @@ def main():
     worst = wait_at(9, 1)
     check(f"任何速度下封顶 {AUTONOMY_WAIT_MAX_SECONDS} 秒",
           worst <= AUTONOMY_WAIT_MAX_SECONDS, str(worst))
-    check("封顶值确实是 20", AUTONOMY_WAIT_MAX_SECONDS == 20, str(AUTONOMY_WAIT_MAX_SECONDS))
+    check("封顶值是 30 分钟", AUTONOMY_WAIT_MAX_SECONDS == 1800,
+          str(AUTONOMY_WAIT_MAX_SECONDS))
 
     # ── 3) 速度接口 + 场景回传
     r = c.post(f"/api/speed/{conv}", json={"speed": 5})

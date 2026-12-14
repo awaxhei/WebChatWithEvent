@@ -13,7 +13,8 @@ import threading
 import core.clock as clock
 import core.pronoun as pronoun
 from config import (
-    CONTEXT_WRITER_INTERVAL, CONTEXT_WRITER_PROMPT, CONTEXT_WRITER_BACKGROUND,
+    CONTEXT_WRITER_ENABLED, CONTEXT_WRITER_INTERVAL, CONTEXT_WRITER_PROMPT,
+    CONTEXT_WRITER_BACKGROUND,
 )
 
 _PHONE_LABEL = {True: "在同一个地方", False: "不在同一个地方"}
@@ -129,7 +130,13 @@ def _refresh_async(db, conv_id, now_minutes, location, player_location, deepseek
 
 def compose(db, conv_id, now_minutes, location, player_location, deepseek,
             api_key=None, turn=0, force=False):
-    """取自然情境叙述；带缓存，必要时后台刷新"""
+    """取自然情境叙述；带缓存，必要时后台刷新
+
+    v19 起默认关闭（CONTEXT_WRITER_ENABLED=False）：它替她编心理、还会过期，
+    主对话又读不到，只会让各层看到的世界对不上。关闭时只给事实兜底。
+    """
+    if not CONTEXT_WRITER_ENABLED:
+        return _fallback(location, player_location, now_minutes)
     cached_text, cached_turn = db.get_context_brief(conv_id)
     stale = force or not cached_text or (turn - cached_turn) >= CONTEXT_WRITER_INTERVAL
 

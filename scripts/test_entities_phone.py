@@ -187,10 +187,10 @@ def main():
     app_db.set_last_random_event_minutes(conv4, 900)
     allowed, reason = events.event_gate(app_db, conv4, 910)
     check("两次插曲之间要隔一会儿", not allowed and "近" in reason, reason)
-    allowed, _ = events.event_gate(app_db, conv4, 940)
+    allowed, _ = events.event_gate(app_db, conv4, 990)
     check("隔开之后可以再安排", allowed)
-    state.set_state(app_db, conv4, "睡眠", 940)
-    allowed, reason = events.event_gate(app_db, conv4, 940)
+    state.set_state(app_db, conv4, "睡眠", 990)
+    allowed, reason = events.event_gate(app_db, conv4, 990)
     check("她睡着时不安排事件", not allowed and "睡" in reason, reason)
 
     # ── 4) 偶然事件里的东西、人都落地；地点不对就丢掉
@@ -246,7 +246,8 @@ def main():
     check("导出接口返回纯文本", exp.status_code == 200 and "会话导出" in body,
           str(exp.status_code))
     check("导出里有对话", "青梅" in body and "尤夏" in body, body[:120])
-    check("导出里有故事进展", "故事进展" in body and "快递到了" in body)
+    check("导出里有真实近况（不再叫故事进展）",
+          "最近发生的事" in body and "快递到了" in body and "故事进展" not in body)
     check("导出里有出场的人", "出场的人" in body and "快递员" in body)
     check("导出里有物件清单", "物件" in body and "快递箱" in body)
 

@@ -194,10 +194,7 @@ function stickerMessageOf(text) {
 }
 
 const SVG_ICONS = {
-    milestone: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#6366f1" stroke-width="1.5"><polygon points="8 1.5 10 6 15 6 11.2 9 12.5 13.5 8 11 3.5 13.5 4.8 9 1 6 6 6"/></svg>',
     scene_change: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#6b7280" stroke-width="1.5"><path d="M3 8h10M8 3l5 5-5 5"/></svg>',
-    emotional_shift: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#6b7280" stroke-width="1.5"><circle cx="5" cy="7" r="1"/><circle cx="11" cy="7" r="1"/><path d="M3 11c1.5 2 5.5 2 10 0"/></svg>',
-    time_advance: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#6b7280" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><polyline points="8 5 8 8 10.5 10.5"/></svg>',
     random: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#f59e0b" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="3"/><circle cx="5.5" cy="5.5" r="1.2"/><circle cx="10.5" cy="5.5" r="1.2"/><circle cx="8" cy="9" r="1"/></svg>',
     misc: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#a0aec0" stroke-width="1.5"><circle cx="8" cy="8" r="2"/><path d="M8 1v2m0 10v2M1 8h2m10 0h2"/></svg>',
 };
@@ -229,8 +226,9 @@ class ChatManager {
         this.coLocated = true;
         this.paused = false;
         this.moodFace = '(ᗜ ‸ ᗜ)';   // 她的头像（随心情变）
-        this.speed = 3;               // 行动速度 1..5
         this.moveTogether = false;
+        this.storyMinutes = 0;
+        this._clockAt = 0;
         this.messagesContainer = document.getElementById('chatMessages');
         this.inputEl = document.getElementById('messageInput');
         this.btnSend = document.getElementById('btnSend');
@@ -243,18 +241,12 @@ class ChatManager {
         this.sceneCard = document.getElementById('sceneCard');
         this.welcomeEl = document.querySelector('.welcome-message');
         this._bindEvents();
-        this._initTimeDial();
     }
     _bindEvents() {
         this.btnSend.addEventListener('click', () => this.sendMessage());
         this.inputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.sendMessage(); } });
         this.inputEl.addEventListener('input', () => { this.inputEl.style.height = 'auto'; this.inputEl.style.height = Math.min(this.inputEl.scrollHeight, 120) + 'px'; });
         if (this.btnPushMode) this.btnPushMode.addEventListener('click', () => this.togglePushMode());
-        const speedRange = document.getElementById('speedRange');
-        if (speedRange) {
-            speedRange.addEventListener('input', () => this._setSpeedUI(Number(speedRange.value)));
-            speedRange.addEventListener('change', () => this._saveSpeed(Number(speedRange.value)));
-        }
         const btnSticker = document.getElementById('btnSticker');
         if (btnSticker) btnSticker.addEventListener('click', () => {
             if (window.stickerPanel) window.stickerPanel.toggle();
@@ -263,7 +255,7 @@ class ChatManager {
             e.stopPropagation();
             this.togglePause();
         });
-        // 地点按钮：阻止冒泡，否则会连带触发"点击标题切换故事面板"
+        // 地点按钮：阻止冒泡，否则会连带触发"点击标题展开/收起近况"
         if (this.locationTag) this.locationTag.addEventListener('click', (e) => {
             e.stopPropagation();
             this._toggleLocationPicker();
@@ -296,32 +288,24 @@ class ChatManager {
         // 点空白处收起地点列表
         document.addEventListener('click', () => this._toggleLocationPicker(false));
     }
-    togglePushMode() { this.pushMode = !this.pushMode; if (this.pushMode) { this.btnPushMode.classList.add('active'); this.btnSend.classList.add('push-active'); this.inputEl.placeholder = '你的动作...（留空＝轻轻碰一下）'; } else { this.btnPushMode.classList.remove('active'); this.btnSend.classList.remove('push-active'); this._updatePlaceholder(); } }
-
-    // ── 行动速度（1 很慢 … 5 很快；等待期仍是递增的，最长 20 秒） ──
-    _speedText(speed) {
-        return ({ 1: '很慢', 2: '偏慢', 3: '正常', 4: '偏快', 5: '很快' })[speed] || '正常';
-    }
-    _setSpeedUI(speed) {
-        this.speed = Math.max(1, Math.min(5, Number(speed) || 3));
-        const input = document.getElementById('speedRange');
-        const label = document.getElementById('speedLabel');
-        if (input && Number(input.value) !== this.speed) input.value = String(this.speed);
-        if (label) label.textContent = this._speedText(this.speed);
-    }
-    async _saveSpeed(speed) {
-        this._setSpeedUI(speed);
-        if (!this.currentConvId) return;
-        try {
-            await authFetch(`/api/speed/${this.currentConvId}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ speed: this.speed }),
-            });
-        } catch (e) {}
+    togglePushMode() {
+        this.pushMode = !this.pushMode;
+        if (this.pushMode) {
+            this.btnPushMode.classList.add('active');
+            this.btnSend.classList.add('push-active');
+            this.btnPushMode.title = '退出动作模式';
+            this.btnPushMode.setAttribute('aria-pressed', 'true');
+            this.inputEl.placeholder = '你的动作...（留空＝轻轻碰一下她）';
+        } else {
+            this.btnPushMode.classList.remove('active');
+            this.btnSend.classList.remove('push-active');
+            this.btnPushMode.title = '动作模式：做一个动作，不用说话';
+            this.btnPushMode.setAttribute('aria-pressed', 'false');
+            this._updatePlaceholder();
+        }
     }
 
-    // ── 暂停自动推进（她不自主行动、世界引擎停转；正常对话不受影响） ──
+    // ── 安静一会儿：她不主动来找你；正常聊天不受影响 ──
     async togglePause() {
         this._setPaused(!this.paused);
         const id = this.currentConvId;
@@ -338,145 +322,15 @@ class ChatManager {
         this.paused = !!paused;
         if (this.btnPause) {
             this.btnPause.classList.toggle('paused', this.paused);
-            this.btnPause.title = this.paused ? '已暂停：她不会自己行动，点此继续' : '暂停自动推进';
+            this.btnPause.title = this.paused
+                ? '她安静下来了，点一下让她回来'
+                : '安静一会儿：她不会主动找你';
+            this.btnPause.setAttribute('aria-label', this.paused ? '让她回来' : '安静一会儿');
             this.btnPause.setAttribute('aria-pressed', this.paused ? 'true' : 'false');
         }
         if (window.emotionAssistant && window.emotionAssistant._startIdlePolling) {
             window.emotionAssistant._startIdlePolling();
         }
-    }
-
-    // ── 时间调节：24 小时表盘，顶端 06:00、右 12:00、下 18:00、左 00:00 ──
-    _initTimeDial() {
-        this.btnTime = document.getElementById('btnTime');
-        this.timeOverlay = document.getElementById('timeOverlay');
-        this.timeCurrent = document.getElementById('timeCurrent');
-        this.timeTarget = document.getElementById('timeTarget');
-        this.dial = document.getElementById('timeDial');
-        this.hand = document.getElementById('dialHand');
-        this.knob = document.getElementById('dialKnob');
-        this.dialMinutes = 12 * 60;
-        this.storyMinutes = 0;
-        if (!this.timeOverlay) return;
-        this._buildDialTicks();
-        if (this.btnTime) this.btnTime.addEventListener('click', (e) => { e.stopPropagation(); this.openTimeDial(); });
-        const cancel = document.getElementById('timeCancel');
-        if (cancel) cancel.addEventListener('click', () => this._closeTimeDial());
-        const confirm = document.getElementById('timeConfirm');
-        if (confirm) confirm.addEventListener('click', () => this.confirmTimeDial());
-        const presets = document.getElementById('timePresets');
-        if (presets) {
-            presets.addEventListener('click', (e) => {
-                const btn = e.target.closest('button[data-h]');
-                if (!btn) return;
-                this._setDialMinutes(parseInt(btn.dataset.h, 10) * 60);
-            });
-        }
-        let dragging = false;
-        const onMove = (ev) => {
-            if (!dragging) return;
-            const rect = this.dial.getBoundingClientRect();
-            const dx = ev.clientX - (rect.left + rect.width / 2);
-            const dy = ev.clientY - (rect.top + rect.height / 2);
-            if (!dx && !dy) return;
-            const deg = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360;
-            let m = ((deg / 360) * 1440 + 360) % 1440;
-            m = Math.round(m / 5) * 5 % 1440;
-            this._setDialMinutes(m);
-            ev.preventDefault();
-        };
-        const onUp = () => {
-            dragging = false;
-            window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup', onUp);
-        };
-        this.dial.addEventListener('pointerdown', (ev) => {
-            dragging = true;
-            window.addEventListener('pointermove', onMove);
-            window.addEventListener('pointerup', onUp);
-            onMove(ev);
-            ev.preventDefault();
-        });
-    }
-    _buildDialTicks() {
-        const g = document.getElementById('dialTicks');
-        if (!g) return;
-        let html = '';
-        for (let i = 0; i < 24; i++) {
-            const deg = (i / 24) * 360;
-            const rad = deg * Math.PI / 180;
-            const major = i % 6 === 0;
-            const r1 = 88, r2 = major ? 74 : 80;
-            const x1 = 110 + r1 * Math.sin(rad), y1 = 110 - r1 * Math.cos(rad);
-            const x2 = 110 + r2 * Math.sin(rad), y2 = 110 - r2 * Math.cos(rad);
-            html += `<line class="dial-tick${major ? ' major' : ''}" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"/>`;
-            if (major) {
-                const lx = 110 + 62 * Math.sin(rad), ly = 110 - 62 * Math.cos(rad) + 3;
-                html += `<text class="dial-tick-label" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle">${String(i).padStart(2, '0')}</text>`;
-            }
-        }
-        g.innerHTML = html;
-    }
-    _dialAngle(minutes) {
-        return (((minutes - 360) / 1440) * 360 + 360) % 360;
-    }
-    _setDialMinutes(m) {
-        this.dialMinutes = ((m % 1440) + 1440) % 1440;
-        const deg = this._dialAngle(this.dialMinutes);
-        const rad = deg * Math.PI / 180;
-        const x = 110 + 88 * Math.sin(rad);
-        const y = 110 - 88 * Math.cos(rad);
-        if (this.hand) { this.hand.setAttribute('x2', x.toFixed(1)); this.hand.setAttribute('y2', y.toFixed(1)); }
-        if (this.knob) { this.knob.setAttribute('cx', x.toFixed(1)); this.knob.setAttribute('cy', y.toFixed(1)); }
-        const clock = this._fmtClock(this.dialMinutes);
-        const dayOffset = this._dialDayOffset();
-        const day = Math.floor(this.storyMinutes / 1440) + 1 + dayOffset;
-        if (this.timeTarget) this.timeTarget.textContent = `目标：第${day}天 ${clock}`;
-    }
-    _fmtClock(m) {
-        const hh = Math.floor(m / 60) % 24, mm = m % 60;
-        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-    }
-    _dialDayOffset() {
-        const nowOfDay = this.storyMinutes % 1440;
-        return this.dialMinutes <= nowOfDay ? 1 : 0;
-    }
-    async openTimeDial() {
-        if (!this.timeOverlay) return;
-        if (!this.currentConvId) {
-            await this.ensureConversation();
-            await this.loadScene();
-        }
-        if (!this.currentConvId) return;
-        this.timeOverlay.classList.remove('hidden');
-        if (this.timeCurrent) {
-            const day = Math.floor(this.storyMinutes / 1440) + 1;
-            this.timeCurrent.textContent = `现在 第${day}天 ${this._fmtClock(this.storyMinutes % 1440)}`;
-        }
-        const nowOfDay = Math.floor((this.storyMinutes % 1440) / 5) * 5;
-        this._setDialMinutes((nowOfDay + 60) % 1440);
-    }
-    _closeTimeDial() {
-        if (this.timeOverlay) this.timeOverlay.classList.add('hidden');
-    }
-    async confirmTimeDial() {
-        if (!this.currentConvId) return;
-        const hour = Math.floor(this.dialMinutes / 60);
-        const minute = this.dialMinutes % 60;
-        try {
-            const res = await authFetch(`/api/time/${this.currentConvId}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ hour, minute }),
-            });
-            if (!res.ok) return;
-            const scene = await res.json();
-            this.applyScene(scene);
-            if (scene.from && scene.to) {
-                this._addWorldNarration(`时间流转：${scene.from} → ${scene.to}`, 'low');
-            }
-            this._closeTimeDial();
-        } catch (e) {}
     }
 
     _updatePlaceholder() {
@@ -519,7 +373,6 @@ class ChatManager {
             this.moodFace = scene.mood_face;
             if (window.phonePanel) window.phonePanel.setMood(scene.mood_face);
         }
-        if (typeof scene.speed === 'number' && this._setSpeedUI) this._setSpeedUI(scene.speed);
         if (typeof scene.paused === 'boolean' && scene.paused !== this.paused) {
             this._setPaused(scene.paused);
         }
@@ -536,14 +389,14 @@ class ChatManager {
         if (this.sceneDesc) {
             if (this.coLocated) {
                 this.sceneDesc.textContent = scene.player_description || scene.description
-                    || '（正在读取场景…）';
+                    || '（正在看看周围…）';
                 if (this.sceneDescOther) this.sceneDescOther.style.display = 'none';
             } else {
                 this.sceneDesc.textContent = `你在${playerLoc}：`
-                    + (scene.player_description || '（正在读取…）');
+                    + (scene.player_description || '（正在看看周围…）');
                 if (this.sceneDescOther) {
                     this.sceneDescOther.textContent = `尤夏在${yuxiaLoc}：`
-                        + (scene.yuxia_description || '（正在读取…）');
+                        + (scene.yuxia_description || '（正在看看周围…）');
                     this.sceneDescOther.style.display = 'block';
                 }
             }
@@ -593,20 +446,30 @@ class ChatManager {
         if (!this.currentConvId) await this.ensureConversation();
         if (this.locationPicker.children.length === 0) {
             // 首次打开要生成场景描写，先给个反馈，别让用户以为没反应
-            this.locationPicker.innerHTML = '<li class="loading">场景加载中…</li>';
+            this.locationPicker.innerHTML = '<li class="loading">正在看看周围…</li>';
             this.locationPicker.style.display = 'block';
             await this.loadScene();
         }
         this.locationPicker.style.display = 'block';
     }
 
+    /** 记住当前会话：刷新页面后还能回到这段日子 */
+    _rememberConv(convId) {
+        try {
+            if (convId) localStorage.setItem('yuxia_current_conv', convId);
+            else localStorage.removeItem('yuxia_current_conv');
+        } catch (e) {}
+    }
+
     async ensureConversation() {
         if (this.currentConvId) return this.currentConvId;
         try {
+            // 新会话默认继承上一段生活：家、人、记忆、近况和时钟都接着来
             const res = await authFetch('/api/history/new', { method: 'POST' });
             const data = await res.json();
             if (data && data.id) {
                 this.currentConvId = data.id;
+                this._rememberConv(data.id);
                 if (window.emotionAssistant) window.emotionAssistant.onConvIdChange(data.id);
             }
         } catch (e) {}
@@ -617,7 +480,7 @@ class ChatManager {
         if (!this.sceneCard || !this.sceneDesc) return;
         if (on) {
             this.sceneCard.style.display = 'block';
-            this.sceneDesc.textContent = '正在切换场景…';
+            this.sceneDesc.textContent = '正在走过去…';
         }
     }
 
@@ -642,9 +505,9 @@ class ChatManager {
                 this._addWorldNarration(
                     both ? `你和尤夏一起走到了${to}` : `你走到了${to}`, 'low');
             }
-            // 故事进展面板同步刷新：转场事件立刻可见，不用等下一轮
-            if (data.events && window.emotionAssistant && window.emotionAssistant.eventPanel) {
-                window.emotionAssistant.eventPanel.renderEvents(data.events, false, '');
+            // 近况面板同步刷新：换了地方，近况里立刻能看到，不用等下一轮
+            if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
+                window.emotionAssistant.eventPanel.applyData({ events: data.events || [] });
             }
         } catch (e) {
         } finally {
@@ -656,6 +519,12 @@ class ChatManager {
         const message = sticker ? '' : this.inputEl.value.trim();
         if (this.isProcessing) return;
         if (!sticker && !message) return;
+        if (!this.currentConvId) {
+            // 没有当前会话时，先走 /api/history/new 建一段「生活继续」的新会话
+            // （继承家、人、记忆、近况和时钟），而不是让 /api/chat 悄悄另起一个平行世界
+            await this.ensureConversation();
+            if (!this.currentConvId) return;
+        }
         this._lastRenderedCount = 0;
         this._renderedObjects = 0;
         this._lastChannel = forceChannel || (this.coLocated ? 'chat' : 'phone');
@@ -711,6 +580,7 @@ class ChatManager {
                         const data = JSON.parse(line.slice(6));
                         if (data.type === 'conv_id') {
                             this.currentConvId = data.id;
+                            this._rememberConv(data.id);
                             if (window.emotionAssistant) window.emotionAssistant.onConvIdChange(data.id);
                         } else if (data.type === 'chunk') {
                             fullText += data.content;
@@ -870,16 +740,22 @@ class ChatManager {
         AnimationEngine.scrollToBottom(this.messagesContainer);
     }
 
-    // ── 异步氛围获取 ──
+    // ── 异步生活侧更新（她的动作、偶发小事、近况与生活记忆） ──
     async _fetchAtmosphere(convId, msgCount, isPushCmd) {
-        this._addEventOrganizing();
+        let notesDirty = false;
+        let eventsDirty = false;
+        const refreshPanel = () => {
+            if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
+                window.emotionAssistant.eventPanel.refresh(convId);
+            }
+        };
         try {
             const response = await authFetch(`/api/atmosphere/${convId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ msg_count: msgCount, is_push_cmd: isPushCmd })
             });
-            if (!response.ok) { this._removeEventOrganizing(); return; }
+            if (!response.ok) return;
             const reader = response.body.getReader(); const decoder = new TextDecoder();
             while (true) {
                 const { done, value } = await reader.read();
@@ -896,21 +772,20 @@ class ChatManager {
                             this._renderYuxiaState(data.content);
                         } else if (data.type === 'yuxia_action') {
                             this._addYuxiaAction(data.content);
-                        } else if (data.type === 'scene_discovered') {
-                            this._addWorldNarration(
-                                (data.created ? '发现新场景：' : '进入场景：') + data.location,
-                                'low');
                         } else if (data.type === 'scene_changed' && data.scene) {
                             this.applyScene(data.scene);
+                            eventsDirty = true;
                         } else if (data.type === 'autonomy') {
-                            // 尤夏自己开口 / 发消息 / 换场景 / 动手做点什么
+                            // 尤夏自己开口 / 发消息 / 换地方 / 动手做点什么
                             if (data.action === 'move') {
                                 this._addWorldNarration(data.content || '尤夏走开了', 'low');
                                 this.loadScene();
+                                eventsDirty = true;
                             } else if (data.action === 'lead') {
                                 // 她拉着你一起换地方
                                 this._addWorldNarration(data.content || '尤夏拉着你走了', 'low');
                                 this.loadScene();
+                                eventsDirty = true;
                             } else if (data.action === 'act') {
                                 if (data.content) this._addYuxiaAction(data.content);
                             } else if (data.channel === 'phone' || !this.coLocated) {
@@ -920,36 +795,30 @@ class ChatManager {
                             }
                         } else if (data.type === 'world_narration') {
                             this._addWorldNarration(data.content, data.intensity || 'low');
-                        } else if (data.type === 'event_organizing') {
-                            // 更新提示文字
-                            const hint = document.getElementById('eventOrganizingHint');
-                            if (hint) {
-                                const label = hint.querySelector('.world-narration-label');
-                                if (label && data.hint) label.textContent = data.hint;
-                            } else {
-                                this._addEventOrganizing();
-                            }
+                            eventsDirty = true;
                         } else if (data.type === 'story_time') {
                             this._applyStoryTime(data);
                             // 时间跳跃时给一条提示，让玩家知道时间被推进了
                             if (data.jump && data.jump !== 'NONE' && data.from && data.to) {
                                 this._addWorldNarration(`时间流转：${data.from} → ${data.to}`, 'low');
                             }
-                        } else if (data.type === 'story_summary') {
-                            if (window.emotionAssistant && window.emotionAssistant.eventPanel)
-                                window.emotionAssistant.eventPanel.updateSummary(data.content);
+                        } else if (data.type === 'life_notes') {
+                            // 她刚记住了些新的事：把「她记着的事」重新取一遍
+                            notesDirty = true;
                         } else if (data.type === 'event_update') {
-                            if (window.emotionAssistant && window.emotionAssistant.eventPanel)
-                                window.emotionAssistant.eventPanel.renderEvents(data.events, data.has_push, data.push_hint);
+                            if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
+                                window.emotionAssistant.eventPanel.applyData({ events: data.events || [] });
+                            }
+                            eventsDirty = false;
+                        } else if (data.type === 'event_organizing') {
+                            // 旧版生成器提示：v19 不再往聊天里写「事件生成中…」，直接忽略
                         } else if (data.type === 'done') {
-                            this._removeEventOrganizing();
+                            if (notesDirty || eventsDirty) refreshPanel();
                         }
                     } catch (e) {}
                 }
             }
-        } catch (e) {
-            this._removeEventOrganizing();
-        }
+        } catch (e) {}
     }
 
     // ── 渲染方法 ──
@@ -1092,27 +961,6 @@ class ChatManager {
         AnimationEngine.scrollToBottom(this.messagesContainer);
     }
 
-    _addEventOrganizing() {
-        const existing = document.getElementById('eventOrganizingHint');
-        if (existing) return;
-        const wrapper = document.createElement('div');
-        wrapper.className = 'world-narration';
-        wrapper.id = 'eventOrganizingHint';
-        wrapper.innerHTML = '<div class="world-narration-inner"><div class="world-narration-label">事件组织中...</div></div>';
-        this.messagesContainer.appendChild(wrapper);
-        AnimationEngine.scrollToBottom(this.messagesContainer);
-    }
-
-    _removeEventOrganizing() {
-        const hint = document.getElementById('eventOrganizingHint');
-        if (hint) {
-            hint.style.opacity = '0';
-            hint.style.transform = 'scale(0.95)';
-            hint.style.transition = 'opacity 0.3s, transform 0.3s';
-            setTimeout(() => hint.remove(), 300);
-        }
-    }
-
     // 自主行动 act：模型写的是"她在做什么"，补上主语后再当旁白渲染
     _asYuxiaAction(text) {
         let t = (text || '').trim();
@@ -1121,12 +969,11 @@ class ChatManager {
         return /^(她|尤夏)/.test(t) ? t : `尤夏${t}`;
     }
 
-    _addWorldNarration(text, intensity, label = '世界') {
-        this._removeEventOrganizing();
+    _addWorldNarration(text, intensity, label = '日常') {
         const wrapper = document.createElement('div');
         wrapper.className = `world-narration ${intensity === 'medium' ? 'medium' : ''}`.trim();
         wrapper.dataset.label = label;
-        // 连续的同类旁白只保留第一个标签，避免一屏三个「— 世界 —」
+        // 连续的同类旁白只保留第一个标签，避免一屏三个「— 日常 —」
         const prev = this.messagesContainer.lastElementChild;
         if (prev && prev.classList.contains('world-narration') && prev.dataset.label === label) {
             wrapper.classList.add('cont');
@@ -1138,6 +985,7 @@ class ChatManager {
 
     async loadConversation(convId) {
         this.currentConvId = convId;
+        this._rememberConv(convId);
         this._lastRenderedCount = 0;
         this.messagesContainer.innerHTML = '';
         try {
@@ -1180,17 +1028,20 @@ class ChatManager {
                 });
             }
             this.loadScene();
+            // 近况面板：她记着的事 + 真实发生过的近况；旧会话不再自动调 /api/events/init
             if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
-                if (data.story_time) window.emotionAssistant.eventPanel.updateStoryTime(data.story_time);
-                if (data.story_summary) window.emotionAssistant.eventPanel.updateSummary(data.story_summary);
-                if (data.events && data.events.length > 0) {
-                    window.emotionAssistant.eventPanel.renderEvents(data.events, false, '');
-                } else if (data.messages && data.messages.length > 0 && !data.events_initialized) {
-                    window.emotionAssistant.eventPanel.showInitializing();
-                    this._initEventsForConversation(convId);
-                }
+                window.emotionAssistant.eventPanel.applyData({
+                    story_time: data.story_time,
+                    events: data.events || [],
+                    life_notes: data.life_notes || null,
+                });
             }
-        } catch (e) { this._showWelcome(); }
+        } catch (e) {
+            this._showWelcome();
+            if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
+                window.emotionAssistant.eventPanel.clear();
+            }
+        }
         AnimationEngine.scrollToBottom(this.messagesContainer);
     }
 
@@ -1224,21 +1075,13 @@ class ChatManager {
         if (!parsedAny) this._addBubble('assistant', unwrapStructured(content));
     }
 
-    async _initEventsForConversation(convId) {
-        try {
-            const res = await authFetch(`/api/events/init/${convId}`, { method: 'POST' });
-            const data = await res.json();
-            if (data.success && window.emotionAssistant && window.emotionAssistant.eventPanel) {
-                if (data.story_time) window.emotionAssistant.eventPanel.updateStoryTime(data.story_time);
-                if (data.story_summary) window.emotionAssistant.eventPanel.updateSummary(data.story_summary);
-                if (data.events) window.emotionAssistant.eventPanel.renderEvents(data.events, data.has_push, data.push_hint);
-            } else { window.emotionAssistant.eventPanel.showEmpty(); }
-        } catch (e) { if (window.emotionAssistant && window.emotionAssistant.eventPanel) window.emotionAssistant.eventPanel.showEmpty(); }
-    }
-
     newConversation() {
-        this.currentConvId = ''; this.messagesContainer.innerHTML = '';
+        // 新会话 = 生活继续：只把聊天翻到新的一页，家、人、记忆和近况都还在
+        this.currentConvId = '';
+        this._rememberConv('');
+        this.messagesContainer.innerHTML = '';
         this.coLocated = true;
+        this._setPaused(false);
         if (this.sceneCard) this.sceneCard.style.display = 'none';
         if (window.phonePanel) window.phonePanel.setMessages([], 0);
         this._showWelcome();
@@ -1573,23 +1416,85 @@ class PhonePanel {
     _e(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
 }
 
+/** 近况面板：她记着的事（生活记忆）+ 真实发生过的近况。
+ *  不再有生成器自白、自动展开、里程碑星标和「N 个事件」这种游戏化措辞。 */
 class EventPanel {
-    constructor() { this.panel = document.getElementById('eventPanel'); this.storyTimeEl = document.querySelector('#eventStoryTime .time-text'); this.summaryEl = document.getElementById('eventSummary'); this.eventList = document.getElementById('eventList'); this.pushHint = document.getElementById('eventPushHint'); this.pushHintText = document.getElementById('pushHintText'); this.btnClose = document.getElementById('btnEventClose'); if (this.btnClose) this.btnClose.addEventListener('click', () => this.close()); }
-    init(cfg) { this.cfg = cfg; this.updateStoryTime(cfg.default_story_time); this.updateSummary(cfg.default_story_summary); }
+    constructor() {
+        this.panel = document.getElementById('eventPanel');
+        this.storyTimeEl = document.querySelector('#eventStoryTime .time-text');
+        this.lifeNotesEl = document.getElementById('lifeNotes');
+        this.eventList = document.getElementById('eventList');
+        this.btnClose = document.getElementById('btnEventClose');
+        this._hasLifeNotes = false;
+        if (this.btnClose) this.btnClose.addEventListener('click', () => this.close());
+    }
+    init(cfg) {
+        this.cfg = cfg || {};
+        this.updateStoryTime(this.cfg.default_story_time || '第一天早晨');
+        this.showEmpty();
+    }
     updateStoryTime(t) { if (this.storyTimeEl && t) this.storyTimeEl.textContent = t; }
-    updateSummary(s) { if (this.summaryEl && s) this.summaryEl.textContent = s; }
-    showInitializing() { this.updateStoryTime('分析中...'); this.summaryEl.textContent = '正在分析历史对话...'; this.eventList.innerHTML = '<div class="event-empty event-loading">AI 正在分析历史对话...</div>'; }
-    showEmpty() { this.eventList.innerHTML = '<div class="event-empty">暂无事件记录，开始对话吧</div>'; }
-    _ensureVisible() { this.panel.classList.remove('collapsed'); this.panel.offsetHeight; if (window.innerWidth <= 768) this.panel.classList.add('open'); }
-    renderEvents(events, hasPush, pushHint) {
-        if (!events || events.length === 0) return;
-        this._ensureVisible();
+    // 兼容旧调用：故事摘要不再单独展示
+    updateSummary() {}
+    showEmpty() {
+        if (!this.eventList) return;
+        const text = this._hasLifeNotes ? '最近没发生什么特别的事。' : '日子还长，慢慢来。';
+        this.eventList.innerHTML = `<div class="event-empty">${text}</div>`;
+    }
+    /** 近况数据可能来自 /api/history、/api/events 或 SSE */
+    applyData(data) {
+        if (!data) return;
+        if (data.story_time) this.updateStoryTime(data.story_time);
+        if (Object.prototype.hasOwnProperty.call(data, 'life_notes')) {
+            this.renderLifeNotes(data.life_notes);
+        }
+        if (Array.isArray(data.events)) {
+            if (data.events.length > 0) this.renderEvents(data.events);
+            else this.showEmpty();
+        }
+    }
+    async refresh(convId) {
+        if (!convId) return;
+        try {
+            const res = await authFetch(`/api/events/${convId}`);
+            if (!res.ok) return;
+            this.applyData(await res.json());
+        } catch (e) {}
+    }
+    renderLifeNotes(notes) {
+        if (!this.lifeNotesEl) return;
+        const facts = (notes && Array.isArray(notes.facts) ? notes.facts : []).filter(Boolean);
+        const threads = (notes && Array.isArray(notes.threads) ? notes.threads : [])
+            .filter(t => t && t.text && t.status !== 'done' && t.status !== 'completed')
+            .map(t => t.text);
+        const moments = (notes && Array.isArray(notes.moments) ? notes.moments : []).filter(Boolean);
+        const hasAny = facts.length > 0 || threads.length > 0 || moments.length > 0;
+        this._hasLifeNotes = hasAny;
+        if (!hasAny) {
+            this.lifeNotesEl.style.display = 'none';
+            this.lifeNotesEl.innerHTML = '';
+            return;
+        }
+        const group = (label, items) => items.length
+            ? `<div class="life-note-group"><div class="life-note-label">${label}</div>` +
+              `<ul class="life-note-list">${items.map(t => `<li>${this._e(t)}</li>`).join('')}</ul></div>`
+            : '';
+        this.lifeNotesEl.innerHTML = '<div class="life-notes-title">她记着的事</div>' +
+            group('说好的，还没做完', threads) +
+            group('她记得的你', facts) +
+            group('最近的小事', moments);
+        this.lifeNotesEl.style.display = 'block';
+        this.lifeNotesEl.scrollTop = 0;
+    }
+    renderEvents(events) {
+        if (!this.eventList) return;
+        if (!Array.isArray(events) || events.length === 0) { this.showEmpty(); return; }
         const groups = this._groupByDay(events);
         const dayKeys = Object.keys(groups);
-        if (dayKeys.length === 0) return;
+        if (dayKeys.length === 0) { this.showEmpty(); return; }
         const latestDay = dayKeys[dayKeys.length - 1];
         let html = '';
-        dayKeys.forEach((day, gi) => {
+        dayKeys.forEach((day) => {
             const dayEvents = groups[day];
             const count = dayEvents.length;
             const isExpanded = day === latestDay || dayKeys.length <= 2;
@@ -1597,7 +1502,7 @@ class EventPanel {
             html += `<div class="day-group-header" onclick="this.parentElement.classList.toggle('expanded')">`;
             html += `<span class="day-arrow"></span>`;
             html += `<span class="day-label">${this._e(day)}</span>`;
-            html += `<span class="day-count">${count} 个事件</span>`;
+            html += `<span class="day-count">${count} 条</span>`;
             html += `</div><div class="day-group-body">`;
             dayEvents.forEach((ev, i) => {
                 if (ev.event_type === 'time_advance') {
@@ -1607,13 +1512,10 @@ class EventPanel {
                 }
                 const iconSvg = SVG_ICONS[ev.event_type] || SVG_ICONS.misc;
                 const typeClass = ` event-${ev.event_type}`;
-                const statusClass = `status-${ev.status}`;
-                const title = ev.event_type === 'milestone' ? `✦ ${this._e(ev.title)}` : this._e(ev.title);
                 const timeLabel = ev.story_time ? this._extractTime(ev.story_time) : '';
-                html += `<div class="event-card${typeClass} ${statusClass}" style="animation-delay: ${i * 0.03}s">`;
+                html += `<div class="event-card${typeClass}" style="animation-delay: ${i * 0.03}s">`;
                 html += `<div class="event-card-header"><span class="event-type-icon">${iconSvg}</span>`;
-                html += `<span class="event-card-title">${title}</span>`;
-                html += `<span class="event-status-dot ${ev.status}"></span></div>`;
+                html += `<span class="event-card-title">${this._e(ev.title)}</span></div>`;
                 html += `<div class="event-card-desc">${this._e(ev.description)}</div>`;
                 if (timeLabel) html += `<div class="event-card-time">${timeLabel}</div>`;
                 html += `</div>`;
@@ -1621,12 +1523,9 @@ class EventPanel {
             html += `</div></div>`;
         });
         if (events.length > 30) {
-            html += `<button class="event-expand-btn" onclick="document.querySelectorAll('.day-group').forEach(g=>g.classList.add('expanded'));this.style.display='none'">📋 展开全部历史事件</button>`;
+            html += `<button class="event-expand-btn" onclick="document.querySelectorAll('.day-group').forEach(g=>g.classList.add('expanded'));this.style.display='none'">展开更早的近况</button>`;
         }
         this.eventList.innerHTML = html;
-        if (hasPush && pushHint) { this.pushHint.style.display = 'block'; this.pushHintText.textContent = pushHint; }
-        else if (pushHint) { this.pushHint.style.display = 'block'; this.pushHintText.textContent = pushHint; }
-        else { this.pushHint.style.display = 'none'; }
         this.eventList.scrollTop = this.eventList.scrollHeight;
     }
     _groupByDay(events) {
@@ -1634,7 +1533,7 @@ class EventPanel {
         const dayRe = /(第[^\s]+天)/;
         events.forEach(ev => {
             const m = ev.story_time ? ev.story_time.match(dayRe) : null;
-            const day = m ? m[1] : '未分组';
+            const day = m ? m[1] : '早些时候';
             if (!groups[day]) groups[day] = [];
             groups[day].push(ev);
         });
@@ -1646,11 +1545,15 @@ class EventPanel {
         const m2 = storyTime.match(/\d{1,2}:\d{2}/);
         return m2 ? m2[0] : storyTime;
     }
-    clear() { if (this.cfg) { this.updateStoryTime(this.cfg.default_story_time); this.updateSummary(this.cfg.default_story_summary); } else { this.updateStoryTime('第一天早晨'); this.updateSummary(''); } this.showEmpty(); this.pushHint.style.display = 'none'; }
+    clear() {
+        this._hasLifeNotes = false;
+        this.renderLifeNotes(null);
+        this.showEmpty();
+    }
     toggle() { if (window.innerWidth <= 768) this.panel.classList.toggle('open'); else this.panel.classList.toggle('collapsed'); }
     open() { this.panel.classList.remove('collapsed'); this.panel.classList.add('open'); }
     close() { if (window.innerWidth <= 768) this.panel.classList.remove('open'); else this.panel.classList.add('collapsed'); }
-    _e(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+    _e(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
 }
 
 class HistoryManager {
@@ -1702,7 +1605,8 @@ class HistoryManager {
             const res = await authFetch('/api/history');
             this.conversations = await res.json();
             this._render(this.conversations);
-        } catch (e) { this.listEl.innerHTML = ''; }
+            return this.conversations;
+        } catch (e) { this.listEl.innerHTML = ''; return []; }
     }
     _render(conversations) {
         if (!conversations || conversations.length === 0) {
@@ -1715,11 +1619,12 @@ class HistoryManager {
         this.selected = new Set([...this.selected].filter((id) => alive.has(id)));
         this.listEl.innerHTML = conversations.map((c, i) => {
             const picked = this.selected.has(c.id);
+            const title = c.title === '新对话' ? '新会话' : c.title;
             return `<li class="history-item ${c.id === this.chatManager.currentConvId ? 'active' : ''}` +
                    `${picked ? ' selected' : ''}${this.selectMode ? ' selecting' : ''}" ` +
                    `data-id="${c.id}" style="animation-delay: ${i * 0.04}s">` +
                    (this.selectMode ? `<span class="conv-check">${picked ? '✓' : ''}</span>` : '') +
-                   `<span class="conv-title">${this._e(c.title)}</span>` +
+                   `<span class="conv-title">${this._e(title)}</span>` +
                    `<span class="conv-date">${this._fd(c.updated_at)}</span>` +
                    (this.selectMode ? '' :
                        `<button class="btn-delete" title="删除"><svg viewBox="0 0 24 24" width="14" height="14" ` +
@@ -1842,7 +1747,7 @@ class UIController {
         this.setSidebarCollapsed(!collapsed);
     }
 
-    _bindEvents() { document.querySelectorAll('.nav-btn').forEach((btn) => btn.addEventListener('click', () => this.togglePanel(btn.dataset.panel))); this.overlay.addEventListener('click', () => this.closeAllPanels()); window.addEventListener('resize', () => { if (window.innerWidth > 768) this.closeAllPanels(); }); if (this.btnToggleSidebar) this.btnToggleSidebar.addEventListener('click', () => this.toggleSidebar()); if (this.btnRestoreSidebar) this.btnRestoreSidebar.addEventListener('click', () => this.setSidebarCollapsed(false)); const charTitle = document.getElementById('charTitle'); if (charTitle) { charTitle.style.pointerEvents = 'auto'; charTitle.style.cursor = 'pointer'; charTitle.title = '点击切换故事面板'; charTitle.addEventListener('click', (e) => { if (e.target.closest('#locationTag') || e.target.closest('#locationPicker')) return; if (window.emotionAssistant && window.emotionAssistant.eventPanel) window.emotionAssistant.eventPanel.toggle(); }); } const btnLogout = document.getElementById('btnLogout'); if (btnLogout) btnLogout.addEventListener('click', async () => { await authFetch('/api/auth/logout', { method: 'POST' }); location.reload(); }); }
+    _bindEvents() { document.querySelectorAll('.nav-btn').forEach((btn) => btn.addEventListener('click', () => this.togglePanel(btn.dataset.panel))); this.overlay.addEventListener('click', () => this.closeAllPanels()); window.addEventListener('resize', () => { if (window.innerWidth > 768) this.closeAllPanels(); }); if (this.btnToggleSidebar) this.btnToggleSidebar.addEventListener('click', () => this.toggleSidebar()); if (this.btnRestoreSidebar) this.btnRestoreSidebar.addEventListener('click', () => this.setSidebarCollapsed(false)); const charTitle = document.getElementById('charTitle'); if (charTitle) { charTitle.style.pointerEvents = 'auto'; charTitle.style.cursor = 'pointer'; charTitle.title = '点击展开或收起近况'; charTitle.addEventListener('click', (e) => { if (e.target.closest('#locationTag') || e.target.closest('#locationPicker')) return; if (window.emotionAssistant && window.emotionAssistant.eventPanel) window.emotionAssistant.eventPanel.toggle(); }); } const btnLogout = document.getElementById('btnLogout'); if (btnLogout) btnLogout.addEventListener('click', async () => { await authFetch('/api/auth/logout', { method: 'POST' }); location.reload(); }); }
     togglePanel(panelName) { if (panelName === 'events') { if (window.emotionAssistant && window.emotionAssistant.eventPanel) window.emotionAssistant.eventPanel.toggle(); return; } if (panelName !== 'history') return; if (this.currentPanel === 'history') { this.closeAllPanels(); return; } this.closeAllPanels(); this.historyPanel.classList.add('open'); this.overlay.classList.add('show'); this.currentPanel = 'history'; }
     closeAllPanels() { this.historyPanel.classList.remove('open'); this.overlay.classList.remove('show'); this.currentPanel = null; }
 }
@@ -1865,6 +1770,8 @@ class SettingsPanel {
         if (btnClear) btnClear.addEventListener('click', () => this.clear());
         const btnClose = document.getElementById('btnSettingsClose');
         if (btnClose) btnClose.addEventListener('click', () => this.close());
+        const btnRestart = document.getElementById('btnRestartLife');
+        if (btnRestart) btnRestart.addEventListener('click', () => this.restartLife());
         if (this.overlay) this.overlay.addEventListener('click', (e) => { if (e.target === this.overlay) this.close(); });
         if (this.input) {
             this.input.addEventListener('keydown', (e) => {
@@ -1880,7 +1787,7 @@ class SettingsPanel {
     open() {
         this.input.value = (window.apiKeyManager && window.apiKeyManager.get()) || '';
         this._renderHint();
-        // 导出当前会话：整段对话 + 故事进展 + 出场的人/物件，纯文本方便排查
+        // 导出当前会话：整段对话 + 近况 + 出场的人/物件，纯文本方便排查
         const link = document.getElementById('btnExportChat');
         if (link) {
             const cm = window.emotionAssistant && window.emotionAssistant.chatManager;
@@ -1911,6 +1818,36 @@ class SettingsPanel {
         this.input.value = '';
         if (window.apiKeyManager) window.apiKeyManager.clear();
         this._renderHint('已清除，将使用服务器配置的 Key');
+    }
+    /** 重新开始生活：另开一段不继承任何记忆的新生活；旧会话仍保留在历史里 */
+    async restartLife() {
+        const ok = confirm(
+            '重新开始生活？\n\n' +
+            '会另起一段新生活：家、人和记忆都会重新开始，她不会再记得现在这段日子。\n' +
+            '现在这段会话仍保留在历史里，随时可以回去看。'
+        );
+        if (!ok) return;
+        const btn = document.getElementById('btnRestartLife');
+        if (btn) { btn.disabled = true; btn.textContent = '正在开始…'; }
+        try {
+            const res = await authFetch('/api/history/new', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fresh: true }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.id) throw new Error(data.error || `HTTP ${res.status}`);
+            const app = window.emotionAssistant;
+            this.close();
+            if (app && app.chatManager) {
+                await app.chatManager.loadConversation(data.id);
+                if (app.historyManager) app.historyManager.loadHistory();
+            }
+        } catch (e) {
+            alert('重新开始失败：' + (e.message || e));
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = '重新开始生活'; }
+        }
     }
     _renderHint(msg) {
         const isSet = !!(window.apiKeyManager && window.apiKeyManager.isSet());
@@ -2091,10 +2028,25 @@ class EmotionAssistant {
     }
     async _init() {
         await this._loadClientConfig();
-        this.historyManager.loadHistory();
+        const convs = await this.historyManager.loadHistory();
+        await this._restoreLastConversation(convs);
         document.getElementById('messageInput').focus();
         this._startIdlePolling();
         this._startClockTicking();
+    }
+
+    /** 刷新页面后回到上次那段日子：历史列表里还在就打开它，否则保持原来的空状态 */
+    async _restoreLastConversation(convs) {
+        let saved = '';
+        try { saved = localStorage.getItem('yuxia_current_conv') || ''; } catch (e) {}
+        if (!saved) return;
+        const list = Array.isArray(convs) ? convs : [];
+        if (!list.some(c => c && c.id === saved)) {
+            try { localStorage.removeItem('yuxia_current_conv'); } catch (e) {}
+            return;
+        }
+        if (this.historyManager) this.historyManager._setActive(saved);
+        await this.chatManager.loadConversation(saved);
     }
 
     /** 故事时间跟着真实时间走：界面上的钟每 15 秒自己往前一格，
@@ -2148,12 +2100,14 @@ class EmotionAssistant {
             if (data.action === 'move') {
                 cm._addWorldNarration(data.location ? '尤夏去了' + data.location : '尤夏走开了', 'low');
                 if (data.scene) cm.applyScene(data.scene);
+                if (this.eventPanel) this.eventPanel.refresh(cm.currentConvId);
             } else if (data.action === 'lead') {
                 cm._addWorldNarration(`尤夏拉着你去了${data.location || '别处'}`, 'low');
                 if (data.scene) cm.applyScene(data.scene);
+                if (this.eventPanel) this.eventPanel.refresh(cm.currentConvId);
             } else if (data.action === 'act') {
                 if (data.visible && data.text) cm._addYuxiaAction(data.text);
-                if (data.events && this.eventPanel) this.eventPanel.renderEvents(data.events, false, '');
+                if (data.events && this.eventPanel) this.eventPanel.applyData({ events: data.events });
             } else if (data.channel === 'phone') {
                 this.phonePanel.push('assistant', data.text, true);
             } else {
@@ -2179,10 +2133,14 @@ class EmotionAssistant {
                 this._startIdlePolling();   // 用服务端下发的间隔重启轮询
             }
         } catch (e) {
-            this.eventPanel.init({ default_story_time: '第一天', default_story_summary: '与尤夏的故事，从这里开始...' });
+            this.eventPanel.init({ default_story_time: '第一天' });
         }
     }
-    onConvIdChange(convId) { this.historyManager.loadHistory(); }
+    onConvIdChange(convId) {
+        // 新会话建立后：刷新历史列表，并把继承来的「她记着的事」与近况拉过来
+        this.historyManager.loadHistory();
+        if (convId && this.eventPanel) this.eventPanel.refresh(convId);
+    }
 }
 
 let auth, appInstance = null;

@@ -165,6 +165,12 @@ def settle(db, conv_id, deepseek, now_minutes, api_key=None, force=False):
             db.set_yuxia_mood(conv_id, mood)
         except Exception:
             pass
+    # 离线消息也算她最近一次开口：回来之后先别马上又让自主行动追一条
+    if written:
+        try:
+            db.set_last_yuxia_at(conv_id, time.time(), "phone")
+        except Exception:
+            pass
     return written
 
 

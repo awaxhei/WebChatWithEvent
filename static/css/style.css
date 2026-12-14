@@ -255,46 +255,6 @@ html, body {
 }
 .message-bubble:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
 
-/* ============================================================
-   时间调节（拨表盘）
-   ============================================================ */
-.time-overlay {
-    position: fixed; inset: 0; z-index: 900;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(15, 23, 42, 0.35);
-}
-.time-overlay.hidden { display: none; }
-.time-box {
-    width: 320px; padding: 18px 20px 16px;
-    background: var(--bg-secondary); border-radius: 20px;
-    box-shadow: 0 24px 60px rgba(0,0,0,0.28);
-    display: flex; flex-direction: column; align-items: center; gap: 10px;
-    animation: fadeInUp 0.25s ease-out;
-}
-.time-title { font-size: 14px; font-weight: 700; color: var(--text-primary); letter-spacing: 1px; }
-.time-current { font-size: 12px; color: var(--text-muted); }
-.time-dial { width: 220px; height: 220px; touch-action: none; cursor: grab; }
-.time-dial:active { cursor: grabbing; }
-.dial-day { fill: rgba(251, 191, 36, 0.16); }
-.dial-night { fill: rgba(51, 65, 85, 0.14); }
-.dial-ring { fill: none; stroke: var(--border); stroke-width: 1.5; }
-.dial-tick { stroke: var(--border); stroke-width: 1; }
-.dial-tick.major { stroke: var(--text-muted); stroke-width: 1.6; }
-.dial-tick-label { font-size: 9px; fill: var(--text-muted); }
-.dial-hand { stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; }
-.dial-knob { fill: var(--accent); filter: drop-shadow(0 2px 4px rgba(99,102,241,0.45)); }
-.dial-center { fill: var(--accent); }
-.time-target { font-size: 13px; color: var(--accent); font-weight: 600; }
-.time-presets { display: flex; gap: 6px; }
-.time-presets button {
-    padding: 5px 10px; font-size: 12px; font-family: inherit;
-    border: 1px solid var(--border); border-radius: 999px;
-    background: transparent; color: var(--text-secondary); cursor: pointer;
-    transition: border-color var(--transition), color var(--transition);
-}
-.time-presets button:hover { border-color: var(--accent); color: var(--accent); }
-.time-actions { display: flex; gap: 8px; margin-top: 2px; }
-
 /* NPC 气泡：带名字，颜色更淡，和尤夏区分开 */
 .npc-bubble {
     background: rgba(148, 163, 184, 0.12) !important;
@@ -330,7 +290,7 @@ html, body {
 }
 .input-wrapper textarea::placeholder { color: var(--text-muted); }
 
-/* 推进模式按钮 */
+/* 动作模式按钮（做一个动作，不用说话） */
 .btn-push-mode {
     display: flex; align-items: center; justify-content: center;
     width: 38px; height: 38px; border: 2px solid var(--border);
@@ -365,7 +325,7 @@ html, body {
 ::-webkit-scrollbar-thumb:hover { background: #a0aec0; }
 
 /* ============================================================
-   事件面板（桌面端三栏第三栏）
+   近况面板（桌面端三栏第三栏）：她记着的事 + 真实发生过的近况
    ============================================================ */
 .event-panel {
     width: var(--event-panel-width); min-width: var(--event-panel-width);
@@ -388,11 +348,32 @@ html, body {
 .time-icon svg { vertical-align: middle; }
 .time-text { transition: color 0.3s ease; }
 
-.event-summary {
-    padding: 10px 16px; font-size: 12px; color: var(--text-muted);
-    border-bottom: 1px solid var(--border); line-height: 1.5; min-height: 24px;
+/* 她记着的事：说好的/还没做完的事、关于你的小事、最近留下的片段 */
+.life-notes {
+    flex-shrink: 0; max-height: 40vh; overflow-y: auto;
+    padding: 10px 14px 8px; border-bottom: 1px solid var(--border);
 }
-.event-summary:empty { display: none; }
+.life-notes-title {
+    font-size: 12px; font-weight: 600; color: var(--text-secondary);
+    letter-spacing: 1px; margin-bottom: 7px;
+}
+.life-note-group { margin-bottom: 8px; }
+.life-note-group:last-child { margin-bottom: 0; }
+.life-note-label { font-size: 10px; color: var(--text-muted); margin-bottom: 3px; }
+.life-note-list {
+    list-style: none; margin: 0; padding: 0;
+    display: flex; flex-direction: column; gap: 4px;
+}
+.life-note-list li {
+    position: relative; padding-left: 11px;
+    font-size: 12px; line-height: 1.5; color: var(--text-secondary);
+    word-break: break-word;
+}
+.life-note-list li::before {
+    content: ''; position: absolute; left: 1px; top: 7px;
+    width: 4px; height: 4px; border-radius: 50%;
+    background: var(--accent); opacity: 0.45;
+}
 
 .event-list { flex: 1; overflow-y: auto; padding: 8px; }
 .event-empty { text-align: center; padding: 24px 16px; font-size: 12px; color: var(--text-muted); }
@@ -404,24 +385,15 @@ html, body {
     transition: all var(--transition); animation: fadeInUp 0.3s ease both; position: relative;
 }
 .event-card:hover { border-color: var(--accent); box-shadow: var(--shadow-sm); }
-.event-card.status-completed { opacity: 0.7; }
-.event-card.status-active { border-left: 3px solid var(--accent); }
-.event-card.event-random { border-left: 3px dashed #f59e0b; background: rgba(245,158,11,0.03); }
 
 .event-card-header { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .event-type-icon { flex-shrink: 0; line-height: 0; }
 .event-type-icon svg { vertical-align: middle; }
 .event-card-title { font-size: 13px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.event-card-desc { font-size: 11px; color: var(--text-muted); line-height: 1.4; padding-left: 20px; }
+.event-card-desc { font-size: 11px; color: var(--text-muted); line-height: 1.4; padding-left: 20px; word-break: break-word; }
 .event-card-time { font-size: 10px; color: var(--text-muted); padding-left: 20px; margin-top: 2px; font-style: italic; }
-.event-loading { animation: blink 1.5s ease-in-out infinite; }
 
-.event-status-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; margin-left: auto; }
-.event-status-dot.active { background: #10b981; animation: pulse 2s ease-in-out infinite; }
-.event-status-dot.completed { background: #a0aec0; }
-.event-status-dot.pending { background: #f59e0b; }
-
-/* ---------- 事件轴分层压缩 ---------- */
+/* ---------- 按天分组，日子多了可以折叠 ---------- */
 
 /* 按"天"分组折叠 */
 .day-group { margin-bottom: 4px; }
@@ -465,34 +437,8 @@ html, body {
 }
 .event-time-divider .time-label { flex-shrink: 0; font-style: italic; }
 
-/* milestone 高亮卡片 */
-.event-card.event-milestone {
-    border-left: 3px solid #6366f1;
-    background: linear-gradient(135deg, rgba(99,102,241,0.04), transparent);
-}
-.event-card.event-milestone .event-card-title { color: #4f46e5; font-weight: 700; }
-
-/* random 缩略卡片 */
-.event-card.event-random {
-    border-left: 3px dashed #f59e0b;
-    background: rgba(245,158,11,0.02);
-    padding: 6px 10px;
-}
-.event-card.event-random .event-card-header { margin-bottom: 0; }
-.event-card.event-random .event-card-desc {
-    max-height: 0; overflow: hidden; opacity: 0;
-    transition: max-height 0.25s ease, opacity 0.25s ease, margin-top 0.25s ease;
-    margin-top: 0;
-}
-.event-card.event-random:hover .event-card-desc {
-    max-height: 60px; opacity: 1; margin-top: 4px;
-}
-
-/* emotional_shift 卡片 */
-.event-card.event-emotional_shift {
-    border-left: 3px solid #a78bfa;
-    background: linear-gradient(135deg, rgba(167,139,250,0.04), transparent);
-}
+/* 偶发的小插曲：稍微暖一点的边，不抢戏 */
+.event-card.event-random { border-left: 3px solid var(--border); }
 
 /* scene_change 卡片 */
 .event-card.event-scene_change {
@@ -508,32 +454,7 @@ html, body {
 .event-card.event-misc .event-card-title { font-size: 11px; font-weight: 500; }
 .event-card.event-misc .event-card-desc { font-size: 10px; }
 
-/* 状态 completed 样式 */
-.event-card.status-completed {
-    opacity: 0.6;
-    background: rgba(0,0,0,0.01);
-}
-.event-card.status-completed .event-card-title {
-    text-decoration: line-through;
-    color: var(--text-muted);
-}
-
-/* 状态 pending 样式 */
-.event-card.status-pending {
-    border-style: dashed;
-    opacity: 0.75;
-}
-
-/* 状态 active 脉冲 */
-.event-card.status-active.event-milestone {
-    animation: eventPulse 3s ease-in-out infinite;
-}
-@keyframes eventPulse {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(99,102,241,0.15); }
-    50% { box-shadow: 0 0 0 4px rgba(99,102,241,0); }
-}
-
-/* "查看全部" 按钮 */
+/* "展开更早的近况" 按钮 */
 .event-expand-btn {
     display: block; width: 100%; padding: 8px;
     border: 1px dashed var(--border);
@@ -549,18 +470,6 @@ html, body {
     color: var(--accent);
     background: rgba(99,102,241,0.03);
 }
-
-.event-push-hint { padding: 10px 16px; border-top: 1px solid var(--border); }
-.push-hint-bar {
-    display: flex; align-items: flex-start; gap: 8px;
-    padding: 10px 12px;
-    background: linear-gradient(135deg, rgba(99,102,241,0.06), rgba(99,102,241,0.02));
-    border: 1px solid rgba(99,102,241,0.2); border-radius: var(--radius);
-    font-size: 12px; color: var(--accent); line-height: 1.5;
-    animation: fadeInUp 0.4s ease-out;
-}
-.push-icon { flex-shrink: 0; line-height: 0; }
-.push-icon svg { vertical-align: middle; }
 
 /* ============================================================
    动画关键帧
@@ -684,7 +593,7 @@ html, body {
 
 /* API Key 设置面板 */
 .panel-header-actions { display: flex; align-items: center; gap: 4px; }
-.settings-box { width: 360px; }
+.settings-box { width: 360px; max-height: calc(100vh - 32px); overflow-y: auto; }
 .settings-title { font-size: 15px; font-weight: 600; color: var(--text-secondary); letter-spacing: 1px; }
 .settings-box input[type="password"] {
     width: 100%; border: none; border-bottom: 2px solid var(--border);
@@ -706,6 +615,9 @@ html, body {
 .btn-settings:hover { border-color: var(--accent); color: var(--accent); }
 .btn-settings.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn-settings.primary:hover { background: var(--accent-hover); color: #fff; }
+.btn-settings.danger { color: #dc2626; border-color: rgba(220, 38, 38, 0.32); }
+.btn-settings.danger:hover { color: #b91c1c; border-color: #dc2626; background: rgba(239, 68, 68, 0.06); }
+.btn-settings:disabled { opacity: 0.5; cursor: default; }
 
 /* ============================================================
    新增：动作文字（居中灰色，不在气泡内）
@@ -906,7 +818,7 @@ html, body {
 }
 
 /* ============================================================
-   v4：手机面板入口 + v7：暂停自动推进
+   手机面板入口 + 安静一会儿
    放在标题栏右上角（不落在聊天内容上，避免遮挡消息）
    ============================================================ */
 .chat-tools {
@@ -1142,11 +1054,8 @@ html, body {
 }
 
 /* ============================================================
-   行动速度滑块 + 手机里的颜文字头像
+   手机里的颜文字头像
    ============================================================ */
-#speedRange {
-    width: 100%; margin: 10px 0 6px; accent-color: var(--accent); cursor: pointer;
-}
 .phone-row {
     display: flex; align-items: flex-end; gap: 6px; width: 100%;
 }

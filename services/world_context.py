@@ -51,13 +51,19 @@ def _age_label(event, now_minutes):
 
 def recent_events_block(db, conv_id, limit=6, with_time=True, exclude_self=True,
                         now_minutes=None):
-    """最近发生的事（时间正序，最后一条最新）"""
+    """最近真实发生的事（时间正序，最后一条最新）。
+
+    v19：读的是生活事件（换地方、偶然小事、她自己/离线做的事），
+    旧版由总结器写出的 milestone / emotional_shift 解读不再回灌给她。
+    """
     try:
-        events = db.get_recent_events(conv_id, limit=limit * 4 if exclude_self else limit)
+        events = db.get_life_events(conv_id, limit=limit * 4)
     except Exception:
         return ""
     if exclude_self:
         events = [e for e in events if e.get("tier") != SELF_TIER][-limit:]
+    else:
+        events = events[-limit:]
     if not events:
         return ""
     lines = ["【最近发生的事】（按时间先后，越靠下越新）"]

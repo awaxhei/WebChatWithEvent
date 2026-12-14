@@ -19,6 +19,7 @@ from flask import Blueprint, request, Response, jsonify
 
 import core.clock as clock
 import core.locations as locations
+import core.pronoun as pronoun
 import core.props as props
 import core.system_text as system_text
 import core.scenes as scenes
@@ -29,20 +30,16 @@ from core.auth import require_auth, ensure_conversation_owner, request_api_key
 from core.database import ChatDB
 from core.deepseek_client import DeepSeekClient
 from services import (
-    autonomy, character_writer, checkpoint, context_writer, entities, intimacy,
-    memory_engine, npc, offline, scene_watcher, schedule, time_keeper, world_context,
-    state_engine,
+    autonomy, checkpoint, entities, intimacy, life, npc, offline, schedule,
+    time_keeper, world_context, state_engine,
 )
-from services.event_engine import (
-    _run_event_summary, _run_random_event,
-    should_run_random_event, should_run_event_summary,
-)
+from services.event_engine import _run_random_event, should_run_random_event
 from config import (
     TIME_MANUAL_SET, TIME_KEYWORD_JUMP, SCHEDULE_ENABLED,
     CHAT_PROMPT, CHARACTER_NAME, CHAT_CHANNEL, PHONE_CHANNEL, NPC_CAP,
     STICKER_DIR, STICKER_UPLOAD_MAX_FILES, STICKER_UPLOAD_MAX_MB,
     MOOD_FACES, MOOD_DEFAULT, AUTONOMY_SPEED_DEFAULT,
-    AUTONOMY_SPEED_MIN, AUTONOMY_SPEED_MAX,
+    AUTONOMY_SPEED_MIN, AUTONOMY_SPEED_MAX, OFFLINE_SETTLE_MIN_MINUTES,
     CONTEXT_WINDOW_TOKENS,
 )
 
@@ -599,10 +596,20 @@ def chat():
     _mark("请求进入")
 
     if not conv_id or not db.conversation_belongs_to(conv_id, user_id):
+        # 客户端没带会话 id 时也别悄悄开一个平行世界：和「新会话」一样接着上一段生活。
+        src = ""
+        try:
+            src = db.get_life_source(user_id)
+        except Exception:
+            src = ""
         conv_id = db.create_conversation(user_id)
+        if src:
+            try:
+                db.inherit_life(src, conv_id, now_minutes=time_keeper.init_clock(db, src))
+            except Exception as e:
+                print(f"[生活] 自动新会话继承失败: {e}")
 
     locations.ensure_defaults(db, conv_id)
-    memory_engine.ensure_backfill(db, conv_id, time_keeper.init_clock(db, conv_id))
     _mark("会话/地点初始化")
 
     is_push_cmd = False
@@ -677,9 +684,14 @@ def chat():
             # 手机里也能跟联系人说话：尤夏提到的人、或者玩家点名的人
             phone_npc = npc.resolve_phone_addressed(db, conv_id, user_message)
 
+    # 先取当前故事时间：玩家这句话也要带上真正说出口的时刻（以前 user 行是 0，
+    # 「你一下午没回我」这种时间感就长不出来）。关键词跳时已关闭，提前取安全。
+    now_minutes, keyword_jump = time_keeper.apply_message_tick(
+        db, conv_id, "" if sticker_row else user_message)
+    story_time = clock.format_time(now_minutes)
     db.add_message(conv_id, "user",
                    _stored_user_content(sticker_path, sticker_desc, user_message, sticker_feel),
-                   channel=channel, scene=player_loc)
+                   channel=channel, scene=player_loc, story_minutes=now_minutes)
     db.touch_conversation(conv_id)
     # 记下"她说完之后，玩家隔了多久才回"：等待时长按这个自适应
     prev_yuxia_at, _prev_channel = db.get_last_yuxia(conv_id)
@@ -697,10 +709,6 @@ def chat():
             "..." if len(user_message) > 20 else "")
         db.update_conversation_title(conv_id, title)
 
-    # 表情包不参与关键词换时间（图上的说明文字不该把时钟拨走）
-    now_minutes, keyword_jump = time_keeper.apply_message_tick(
-        db, conv_id, "" if sticker_row else user_message)
-    story_time = clock.format_time(now_minutes)
     msg_count = db.get_message_count(conv_id)
     # 此刻贴得有多近：0 没接触 / 1 碰到 / 2 亲密接触。
     # 只在同一地点时才放宽她的动作条数——手机里碰不到对方。
@@ -726,17 +734,10 @@ def chat():
     except Exception as e:
         print(f"[场景] 预热失败: {e}")
 
-    memory_engine.remember_user_message(db, conv_id, user_message, now_minutes)
-    _mark("记忆写入")
+    _mark("事实块准备")
 
-    # 自然情境（上层 LLM 撰写 + 缓存）
-    # 用**全部消息数**当轮次：只数玩家消息会把摘要拖得很旧（玩家半天不说话时，
-    # 摘要还停在开头那句「她叫了你的名字」，她就会当成刚发生的事）
-    brief = context_writer.compose(db, conv_id, now_minutes, yuxia_loc, player_loc,
-                                   deepseek, api_key=api_key,
-                                   turn=db.get_total_message_count(conv_id),
-                                   force=moved or bool(keyword_jump))
-    _mark("自然情境撰写")
+    # v19：不再写逐句记忆，也不再让情境撰写器替她编「此刻的心理」。
+    # 她读到的是实时事实（时间/地点/日程/你们之间/最近发生的事）+ 最近对话。
 
     # 她此刻的状态（清醒 / 睡眠 / 迷糊 / 兴奋 / 饥饿 / 饱腹）：
     # 先按时间规则落一次（到点就睡、天亮迷糊），再把当前状态写进提示词。
@@ -760,13 +761,10 @@ def chat():
         woke_up = bool(user_message)
 
     channel_rule = (
-        "你们现在在同一个地方，可以当面说话。当面是黏人的那一面：直白、会撒娇、"
-        "想到什么就说什么，被拒绝会蔫下去。"
+        "你们此刻在同一个地方，可以当面说话（用「对白」）。"
+        "大多数时候只说话就好；动作可有可无，不需要每句话都配一个动作。"
         if can_speak else
-        "你们现在不在面对面交流，只能用「消息」联系，不要输出对白。"
-        "手机里是活蹦乱跳又嘴硬的那一面：句子短、节奏快，可以连发两三条"
-        "（一条问、一条催、一条自己找补），语气词（呀、嘛、叭、诶、啦、哦）和颜文字往外掉，"
-        "被戳中了先嘴硬「才没有」，下一条又忍不住露出来。"
+        "你们此刻不在一起，只能用「消息」联系，不要输出对白。"
         f"**你们不在一起，看不见对方**：`动作` 只写她一个人在{yuxia_loc}做得出来的事——"
         "走动、坐下、拿起东西、看手机、收拾、换衣服；动作的宾语只能是她自己、或她身边的东西。"
         "想对青梅做什么，写进 `消息` 里说（「想抱你」「等你回来」），不要写成动作；"
@@ -776,11 +774,13 @@ def chat():
     )
     # 格式提醒放在最后：模型对 system prompt 末尾的指令最敏感
     format_rule = ("【格式】每一条输出都必须是完整的 JSON 对象，以 { 开头、以 } 结尾；"
-                   "不要用纯文本回应，哪怕只有一个字或一个颜文字，也要包进 JSON。")
+                   "不要用纯文本回应。没有要写的字段就别写，不必为了填格式凑动作。")
     # 世界块放在最前面：她得先知道刚刚出了什么事，才谈得上回应
     world = world_context.world_block(db, conv_id, now_minutes, events_limit=6)
     # 人在哪儿是每轮的实时事实：玩家在界面上换场景不会说话
     place = world_context.place_block(db, conv_id, yuxia_loc, player_loc)
+    # 你们之间：她记得的事（青梅是什么样的人、说好了什么、哪些片段值得留）
+    life_here = life.life_block(db, conv_id)
     scene_here = world_context.scene_line(db, conv_id, yuxia_loc, now_minutes)
     # 现场还有谁（煎饼摊老板这类）：手机里不列人
     npcs_here = npc.present_block(db, conv_id, player_loc) if npc_ok else ""
@@ -788,9 +788,10 @@ def chat():
     props_here = props.block(db, conv_id, yuxia_loc)
     # 手机里的联系人（妈妈、室友这类）：她可以在这里被提到、被回消息
     contacts_here = npc.contacts_block(db, conv_id)
-    # 此刻的日程：她这边在上课还是已经回公寓了
+    # 此刻的日程：原本的安排；与实际位置不一致时以眼前为准
     schedule_here = (schedule.describe(db, conv_id, now_minutes, "yuxia",
-                                      deepseek, api_key)
+                                      deepseek, api_key,
+                                      actual_location=yuxia_loc)
                      if SCHEDULE_ENABLED else "")
     state_block = state_engine.block(db, conv_id)
     # 贴在一起的时候，她的反应要写得比平时多（见 services/intimacy.py）
@@ -803,7 +804,7 @@ def chat():
                     "它不是每条消息的开头，真的在权衡的时候偶尔漏一次就够。")
     # 她的动作不单独成块：它作为一条 action 消息在历史时间线里（见 _context_window），
     # 两个模型读同一份历史，就不必在提示词里再强调一遍。
-    blocks = "\n\n".join(b for b in (world, place, scene_here, schedule_here,
+    blocks = "\n\n".join(b for b in (world, place, life_here, scene_here, schedule_here,
                                      props_here, npcs_here, contacts_here,
                                      state_block, contact_block, tic_hint) if b)
     system_prompt = f"{CHAT_PROMPT}\n\n"
@@ -836,7 +837,8 @@ def chat():
         # 只在同一个地方才播报：手机里看不到她睡着还是睁眼，这条旁白只该在当面出现。
         if fell_asleep and co_located:
             note = system_text.note(system_text.FALL_ASLEEP)
-            db.add_message(conv_id, "assistant", note, channel="state", scene=yuxia_loc)
+            db.add_message(conv_id, "assistant", note, channel="state", scene=yuxia_loc,
+                           story_minutes=now_minutes)
             yield _sse({"type": "yuxia_state", "content": note})
 
         if woke_up and co_located:
@@ -1026,9 +1028,6 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
                                story_minutes=now_minutes)
                 out["phone"].append({"speaker": "", "text": part})
         db.set_last_yuxia_at(conv_id, time.time(), fallback_channel)
-        if not is_error:
-            memory_engine.remember_assistant_message(
-                db, conv_id, " ".join(parts)[:200], now_minutes)
         return out
 
     speech, stickers_used, phone_msgs, actions = [], [], [], []
@@ -1059,6 +1058,9 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
                 for piece in _bubble_parts(_strip_speaker(str(obj["动作"])),
                                            limit=action_limit,
                                            max_parts=max_actions - len(actions)):
+                    # 她是女生、青梅也是女生：模型偶尔把动作里的「她」写成「他」，
+                    # 落库前统一掰回来（其他/他们这类词不动，见 core.pronoun）。
+                    piece = pronoun.fix(piece)
                     actions.append(piece)
         if obj.get("表情包"):
             stickers_used.append(str(obj["表情包"]).strip())
@@ -1125,10 +1127,6 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
         db.add_message(conv_id, "assistant", act, channel="action", scene=yuxia_loc,
                        story_minutes=now_minutes)
 
-    readable = " ".join(speech + [f"（手机）{m}" for m in (p[0] for p in phone_msgs)]).strip()
-    if readable:
-        memory_engine.remember_assistant_message(db, conv_id, readable, now_minutes)
-
     # 记下她这次说话的通道与时刻：手机消息要给玩家更多时间，别转头就开始干活
     if phone_msgs:
         db.set_last_yuxia_at(conv_id, time.time(), PHONE_CHANNEL)
@@ -1149,10 +1147,9 @@ def get_scene(conv_id):
     denied = ensure_conversation_owner(db, conv_id, request.user_id)
     if denied:
         return denied
-    try:
-        db.touch_last_seen(conv_id)        # 打开界面 = 人回来了
-    except Exception:
-        pass
+    # v19：打开界面/刷新场景不再更新 last_seen。以前一进页面就 touch，
+    # 接着 /api/chat 再算「你离开了多久」时 gap 已被清零，离线结算永远不发生。
+    # last_seen 只由「用户真的开口」（/api/chat）与离线结算推进。
     return jsonify(_scene_payload(conv_id, request_api_key()))
 
 
@@ -1199,7 +1196,7 @@ def move(conv_id):
         payload["who"] = who
         payload["from_location"] = from_yuxia
         payload["from_player_location"] = from_player
-        payload["events"] = db.get_recent_events(conv_id, limit=50)
+        payload["events"] = db.get_life_events(conv_id, limit=50)
         return jsonify(payload)
 
     name, created = locations.resolve(db, conv_id, target)
@@ -1219,8 +1216,8 @@ def move(conv_id):
     payload["who"] = who
     payload["from_location"] = from_yuxia
     payload["from_player_location"] = from_player
-    # 转场事件也回传一份：故事进展面板要立刻能看到，不必等下一轮
-    payload["events"] = db.get_recent_events(conv_id, limit=50)
+    # 转场事件也回传一份：近况面板要立刻能看到，不必等下一轮
+    payload["events"] = db.get_life_events(conv_id, limit=50)
     return jsonify(payload)
 
 
@@ -1422,29 +1419,27 @@ def idle(conv_id):
 
     api_key = request_api_key()
     now = time_keeper.init_clock(db, conv_id)
-    # 你不在的时候她照样过：按日程段结算这段时间，顺便把她发的消息落库
+    # 你不在的时候她照样过：按日程段结算这段时间，顺便把她发的消息落库。
+    # 先算 gap、再结算、最后才推进 presence（顺序反了 gap 会变 0，永远不结算）。
+    # 无论结算出几条消息，这一大段都算交代过了，别每 20 秒重试一次模型。
     try:
-        written = offline.settle(db, conv_id, deepseek, now, api_key=api_key)
-        if written:
-            db.touch_last_seen(conv_id)     # 这一段已经交代过，别重复结算
+        gap_before = offline.gap_minutes(db, conv_id, now)
+        offline.settle(db, conv_id, deepseek, now, api_key=api_key)
+        if gap_before >= OFFLINE_SETTLE_MIN_MINUTES:
+            db.touch_last_seen(conv_id)
     except Exception as e:
         print(f"[离线] 后台结算跳过: {e}")
     # 事件带来的状态（忙碌/感冒/发烧）会自然过期；到点睡、天亮迷糊也在这里对齐
     state_engine.expire(db, conv_id, now)
     state_engine.apply_rules(db, conv_id, now)
-    # 之前这里只在"完全没有摘要"时才撰写，等于永不刷新：她自主说话时读到的
-    # 可能还是几十轮前那句"她刚叫了你的名字"。现在统一走 compose（带缓存 + 后台刷新）
-    brief = context_writer.compose(
-        db, conv_id, now, locations.get_current(db, conv_id),
-        db.get_player_location(conv_id), deepseek, api_key=api_key,
-        turn=db.get_total_message_count(conv_id))
 
     try:
         msg_count = db.get_message_count(conv_id)
     except Exception:
         msg_count = 0
 
-    acted = autonomy.maybe_act(db, conv_id, deepseek, now, brief,
+    # 不再传缓存的情境叙述：自主行动的提示词自己现取事实（时间/地点/日程/记忆/事件）。
+    acted = autonomy.maybe_act(db, conv_id, deepseek, now, "",
                                api_key=api_key, msg_count=msg_count, idle=True)
     now_after = time_keeper.init_clock(db, conv_id)
     payload = {"acted": bool(acted), "action": (acted or {}).get("action"),
@@ -1460,7 +1455,7 @@ def idle(conv_id):
     if acted and acted.get("action") in ("move", "lead"):
         payload["scene"] = _scene_payload(conv_id, api_key)
     if acted and acted.get("action") == "act":
-        payload["events"] = db.get_recent_events(conv_id, limit=50)
+        payload["events"] = db.get_life_events(conv_id, limit=50)
     return jsonify(payload)
 
 
@@ -1512,48 +1507,17 @@ def atmosphere(conv_id):
                             "content": random_event.get("description", ""),
                             "intensity": random_event.get("intensity", "low")})
 
-        if should_run_event_summary(conv_id, db, is_push_cmd, msg_count, all_messages[-5:]):
-            yield _sse({"type": "event_organizing", "hint": "事件总结中..."})
-            summary = _run_event_summary(conv_id, db, deepseek, force_push=is_push_cmd,
-                                         api_key=api_key, now_minutes=now)
-            if summary:
-                memory_engine.remember_events(db, conv_id, summary.get("events"), now)
-                if summary.get("story_summary"):
-                    yield _sse({"type": "story_summary", "content": summary["story_summary"]})
-                yield _sse({"type": "event_update",
-                            "events": db.get_recent_events(conv_id, limit=50),
-                            "has_push": summary.get("should_push", False),
-                            "push_hint": summary.get("push_hint", "")})
+        # v19：不再自动总结「故事进展」、不再写反思、不再让场景观察者/旁白替她行动。
+        # 这一轮只做两件真实生活里会发生的事：
+        # 1) 极少数时候有一点小插曲；2) 攒够了几句，回头记住你们之间要紧的事。
+        try:
+            added = life.extract(db, conv_id, deepseek, now, api_key=api_key)
+            if added:
+                yield _sse({"type": "life_notes", "added": added})
+        except Exception as e:
+            print(f"[生活记忆] 后台提炼跳过: {e}")
 
-        reflections = memory_engine.maybe_reflect(db, conv_id, deepseek, now, api_key=api_key)
-        if reflections:
-            yield _sse({"type": "reflections", "items": reflections})
-
-        brief, _turn = db.get_context_brief(conv_id)
-
-        # 场景观察者：读对话上下文，发现地点表之外的新场所就登记并更新位置
-        discovered = scene_watcher.observe(db, conv_id, deepseek, now,
-                                           brief or "", api_key=api_key)
-        if discovered:
-            yield _sse({"type": "scene_discovered",
-                        "location": discovered["location"],
-                        "created": discovered["created"],
-                        "entered_by": discovered["entered_by"],
-                        "reason": discovered.get("reason", "")})
-            if discovered["moved_player"] or discovered["moved_yuxia"]:
-                yield _sse({"type": "scene_changed",
-                            "scene": _scene_payload(conv_id, api_key)})
-
-        # 尤夏的神态描写（她本人只说话，描写由这里生成）。
-        # 只有在同一个地方才看得见：手机里没有这一段，别在手机通道冒出一句「她迷迷糊糊睁开眼」。
-        state_text = ""
-        if _co_located(conv_id):
-            state_text = character_writer.describe(db, conv_id, deepseek, now,
-                                                   brief or "", api_key=api_key)
-        if state_text:
-            yield _sse({"type": "yuxia_state", "content": state_text})
-
-        acted = autonomy.maybe_act(db, conv_id, deepseek, now, brief or "",
+        acted = autonomy.maybe_act(db, conv_id, deepseek, now, "",
                                    api_key=api_key, msg_count=msg_count, idle=False)
         if acted:
             if acted["action"] == "move":
@@ -1568,12 +1532,12 @@ def atmosphere(conv_id):
                 yield _sse({"type": "autonomy", "action": "lead",
                             "content": f"尤夏拉着你去了{acted['location']}"})
             elif acted["action"] == "act":
-                # 她动手做了件事：同处一地时玩家看得见，异地时只在故事进展里留痕
+                # 她动手做了件事：同处一地时玩家看得见，异地时只在近况里留痕
                 yield _sse({"type": "autonomy", "action": "act",
                             "content": acted["text"] if acted.get("visible") else "",
                             "visible": bool(acted.get("visible"))})
                 yield _sse({"type": "event_update",
-                            "events": db.get_recent_events(conv_id, limit=50),
+                            "events": db.get_life_events(conv_id, limit=50),
                             "has_push": False, "push_hint": ""})
             else:
                 yield _sse({"type": "autonomy", "action": acted["action"],
@@ -1827,12 +1791,22 @@ def export_conversation(conv_id):
         ]
         for row in db.get_messages(conv_id):
             lines.append(_message_line(row))
-        events = db.get_recent_events(conv_id, limit=60)
+        events = db.get_life_events(conv_id, limit=60)
         if events:
-            lines += ["", "── 故事进展 ──"]
+            lines += ["", "── 最近发生的事 ──"]
             for ev in events:
                 lines.append(f"[{ev.get('story_time') or '—'}] [{ev.get('event_type')}] "
                              f"{ev.get('title')}：{ev.get('description')}")
+        notes = life.notes_payload(db, conv_id)
+        if notes.get("facts") or notes.get("threads") or notes.get("moments"):
+            lines += ["", "── 她记得的事 ──"]
+            for text in notes.get("facts") or []:
+                lines.append(f"青梅：{text}")
+            for item in notes.get("threads") or []:
+                flag = "（已做完）" if item.get("status") == "done" else ""
+                lines.append(f"还没做完：{item.get('text')}{flag}")
+            for text in notes.get("moments") or []:
+                lines.append(f"片段：{text}")
         try:
             people = db.get_npcs(conv_id)
         except Exception:

@@ -41,36 +41,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
-/** 事件类型对应的小圆点颜色（和网页右侧面板的图标配色一致） */
+/** 近况类型对应的小圆点颜色（和网页右侧面板的图标配色一致） */
 private fun typeColor(type: String): Color = when (type) {
-    "milestone" -> YuxiaColors.Lavender
     "scene_change" -> YuxiaColors.InkFaint
-    "emotional_shift" -> YuxiaColors.Sakura
     "time_advance" -> YuxiaColors.InkFaint
     "random" -> YuxiaColors.Peach
     else -> YuxiaColors.LineStrong
 }
 
-private val TYPE_LABEL = mapOf(
-    "milestone" to "关键进展",
-    "scene_change" to "换了地方",
-    "emotional_shift" to "情绪变化",
-    "time_advance" to "时间流逝",
-    "random" to "突发",
-    "misc" to "其他",
-)
-
 /**
- * 故事进展面板 —— 网页右侧那栏的原生版：
- * 顶部是故事时间，下面是按「第几天」分组的事件卡，最近的默认展开。
+ * 近况面板 —— 网页右侧那栏的原生版：
+ * 顶部是「她记着的事」和此刻的时间，下面按「第几天」分组展示真实发生过的近况。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EventSheet(state: UiState, onClose: () -> Unit, onRefresh: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val groups = remember(state.events) { Model.groupByDay(state.events) }
+    val notes = state.lifeNotes
     val collapsed = remember { mutableStateMapOf<String, Boolean>() }
     val latestDay = groups.lastOrNull()?.first
 
@@ -82,7 +71,7 @@ fun EventSheet(state: UiState, onClose: () -> Unit, onRefresh: () -> Unit) {
                 .padding(horizontal = 14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("故事进展", style = MaterialTheme.typography.titleMedium)
+                Text("近况", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.width(10.dp))
                 Text(
                     state.storyTime,
@@ -95,17 +84,6 @@ fun EventSheet(state: UiState, onClose: () -> Unit, onRefresh: () -> Unit) {
                 }
             }
 
-            // 故事摘要（网页事件栏顶部那行，同一份数据）
-            if (state.storySummary.isNotBlank()) {
-                Text(
-                    state.storySummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            }
-
             if (!state.eventsLoaded) {
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 24.dp),
@@ -116,10 +94,10 @@ fun EventSheet(state: UiState, onClose: () -> Unit, onRefresh: () -> Unit) {
                     Spacer(Modifier.width(10.dp))
                     Text("正在读取…", style = MaterialTheme.typography.bodySmall)
                 }
-            } else if (groups.isEmpty()) {
+            } else if (groups.isEmpty() && notes.isEmpty) {
                 Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        "暂无事件记录，开始对话吧",
+                        "日子还长，慢慢来。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -129,33 +107,47 @@ fun EventSheet(state: UiState, onClose: () -> Unit, onRefresh: () -> Unit) {
                     Modifier.fillMaxWidth().weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(groups) { (day, dayEvents) ->
-                        val expanded = collapsed[day] ?: (day == latestDay)
-                        Column {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { collapsed[day] = !expanded }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(day, style = MaterialTheme.typography.titleSmall)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "${dayEvents.size} 个事件",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (expanded) {
-                                dayEvents.forEach { ev -> EventCard(ev) }
+                    if (!notes.isEmpty) {
+                        item(key = "life-notes") { LifeNotesBlock(notes) }
+                    }
+                    if (groups.isEmpty()) {
+                        item {
+                            Text(
+                                "最近没发生什么特别的事。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        }
+                    } else {
+                        items(groups) { (day, dayEvents) ->
+                            val expanded = collapsed[day] ?: (day == latestDay)
+                            Column {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { collapsed[day] = !expanded }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(day, style = MaterialTheme.typography.titleSmall)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "${dayEvents.size} 条",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (expanded) {
+                                    dayEvents.forEach { ev -> EventCard(ev) }
+                                }
                             }
                         }
                     }
@@ -163,6 +155,47 @@ fun EventSheet(state: UiState, onClose: () -> Unit, onRefresh: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+/** 她记着的事：简单分组列表，不做进度/成就/星标 */
+@Composable
+private fun LifeNotesBlock(notes: LifeNotes) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                "她记着的事",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LifeNoteGroup("说好的，还没做完", notes.openThreads)
+            LifeNoteGroup("她记得的你", notes.facts)
+            LifeNoteGroup("最近的小事", notes.moments)
+        }
+    }
+}
+
+@Composable
+private fun LifeNoteGroup(label: String, items: List<String>) {
+    if (items.isEmpty()) return
+    Spacer(Modifier.height(8.dp))
+    Text(
+        label,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(2.dp))
+    items.forEach { item ->
+        Text(
+            "· $item",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -183,17 +216,10 @@ private fun EventCard(ev: EventItem) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (ev.status == "completed") "✓ ${ev.title}" else ev.title,
+                    ev.title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    TYPE_LABEL[ev.type] ?: "",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 9.sp,
-                    color = typeColor(ev.type),
                 )
             }
             if (ev.desc.isNotBlank() && ev.desc != ev.title) {
@@ -209,7 +235,6 @@ private fun EventCard(ev: EventItem) {
                 Text(
                     ev.clock,
                     style = MaterialTheme.typography.labelSmall,
-                    fontSize = 9.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

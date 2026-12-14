@@ -352,7 +352,7 @@ fun ConversationsScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(if (selecting) "已选 ${picked.size} 项" else "和尤夏的故事")
+                    Text(if (selecting) "已选 ${picked.size} 项" else "和尤夏的日子")
                 },
                 navigationIcon = {
                     if (selecting) {
@@ -396,7 +396,7 @@ fun ConversationsScreen(
                 ExtendedFloatingActionButton(
                     onClick = onNew,
                     icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("新对话") },
+                    text = { Text("新会话") },
                 )
             }
         },
@@ -469,8 +469,8 @@ fun ConversationsScreen(
     pendingDelete?.let { conv ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除对话") },
-            text = { Text("将删除「${conv.title}」中的全部消息、事件与记忆，且不可恢复。") },
+            title = { Text("删除会话") },
+            text = { Text("将删除「${conv.title}」中的全部消息、近况与记忆，且不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     onDelete(conv.id)
@@ -487,7 +487,7 @@ fun ConversationsScreen(
         AlertDialog(
             onDismissRequest = { pendingBulk = false },
             title = { Text("批量删除") },
-            text = { Text("确认删除选中的 ${picked.size} 个会话？其中的全部消息、事件与记忆将一并删除，且不可恢复。") },
+            text = { Text("确认删除选中的 ${picked.size} 个会话？其中的全部消息、近况与记忆将一并删除，且不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     val ids = picked.toList()

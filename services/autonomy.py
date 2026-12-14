@@ -29,7 +29,8 @@ from config import (
     AUTONOMY_SPEAK_MINUTES, AUTONOMY_AFTER_ACT_GRACE_SECONDS,
     AUTONOMY_WAIT_FIRST_SECONDS, AUTONOMY_WAIT_GROWTH,
     AUTONOMY_WAIT_MAX_SECONDS, AUTONOMY_WAIT_PHONE_FACTOR,
-    AUTONOMY_WAIT_QUESTION_FACTOR, AUTONOMY_SPEED_FACTORS,
+    AUTONOMY_WAIT_QUESTION_FACTOR, AUTONOMY_NONE_WAIT_FIRST_SECONDS,
+    AUTONOMY_SPEED_FACTORS,
     AUTONOMY_SPEED_DEFAULT, AUTONOMY_SPEED_MIN, AUTONOMY_SPEED_MAX,
     TIME_FOLLOW_REAL,
 )
@@ -276,7 +277,12 @@ def _wait_seconds_needed(db, conv_id):
         return (AUTONOMY_MIN_INTERVAL_SECONDS, at)
 
     done = len(_autonomy_after_last_user(db, conv_id))
-    base = AUTONOMY_WAIT_FIRST_SECONDS * (AUTONOMY_WAIT_GROWTH ** done)
+    # 她上一次「想了一下，决定不打扰」：从更长的间隔起步，别每 20 秒重问。
+    if channel == "none":
+        base = AUTONOMY_NONE_WAIT_FIRST_SECONDS * (
+            AUTONOMY_WAIT_GROWTH ** max(0, done - 1))
+    else:
+        base = AUTONOMY_WAIT_FIRST_SECONDS * (AUTONOMY_WAIT_GROWTH ** done)
     base *= _speed_factor(db, conv_id)
 
     if channel == "phone" and done == 0:
@@ -338,8 +344,11 @@ def _build_prompt(db, conv_id, now_minutes, context_brief, yuxia_loc,
     )
     known = "、".join(locations.list_names(db, conv_id)[-20:])
 
-    parts = [
-        context_brief or "",
+    parts = []
+    # 旧的情境叙述（带缓存）不再作为事实来源；有就只当背景，实时事实下面现取。
+    if context_brief:
+        parts.append(context_brief)
+    parts += [
         ("青梅已经 %d 秒没有说话了。" % idle_seconds) if idle else "青梅刚刚说完话。",
         world_context.time_line(now_minutes),
         world_context.place_block(db, conv_id, yuxia_loc, db.get_player_location(conv_id)),
@@ -347,6 +356,23 @@ def _build_prompt(db, conv_id, now_minutes, context_brief, yuxia_loc,
     scene_line = _scene_line(db, conv_id, yuxia_loc, now_minutes)
     if scene_line:
         parts.append(scene_line)
+
+    # 原本的安排（与实际位置不一致时以眼前为准）；生活记忆里记着的事
+    try:
+        import services.schedule as schedule_mod
+        sched = schedule_mod.describe(db, conv_id, now_minutes, "yuxia",
+                                      actual_location=yuxia_loc)
+        if sched:
+            parts.append(sched)
+    except Exception:
+        pass
+    try:
+        import services.life as life_mod
+        notes = life_mod.life_block(db, conv_id)
+        if notes:
+            parts.append(notes)
+    except Exception:
+        pass
 
     events = world_context.recent_events_block(db, conv_id, limit=6, now_minutes=now_minutes)
     if events:
@@ -384,11 +410,32 @@ def _asleep_now(db, conv_id, now_minutes):
     return isinstance(block, dict) and (block.get("reply") or "") == "asleep"
 
 
+def _note_none(db, conv_id, now_minutes):
+    """她这次「想了想，没什么要说的」：记下来，下一问隔久一点。
+
+    以前模型选 none 后什么都不记，客户端每隔 20 秒又拿同一个问题去问它，
+    一小时内能空转一两百次；现在 none 也进流水，等待按 NONE_WAIT 退避。
+    """
+    try:
+        db.push_autonomy(
+            conv_id,
+            {"action": "none", "text": "", "at": time.time(),
+             "at_minutes": int(now_minutes or 0)},
+            keep=_TAIL_KEEP)
+        db.set_last_yuxia_at(conv_id, time.time(), "none")
+    except Exception:
+        pass
+
+
 def maybe_act(db, conv_id, deepseek, now_minutes, context_brief, api_key=None,
               msg_count=0, idle=False):
     """问她要不要自主行动；返回行动详情或 None"""
     # 睡着的时候她不会主动发消息：否则手机上会出现「起床了没？」配着系统那句「她睡着了」
     if _asleep_now(db, conv_id, now_minutes):
+        return None
+    # 一段还没开始的生活（她一句话都没听青梅说过）：不主动表演。
+    # 旧版空会话能自己对着空气连发八条；现在没开口就先过自己的。
+    if idle and db.get_message_count(conv_id) == 0:
         return None
     yuxia_loc = db.get_current_location(conv_id)
     player_loc = db.get_player_location(conv_id)
@@ -425,6 +472,7 @@ def maybe_act(db, conv_id, deepseek, now_minutes, context_brief, api_key=None,
         return None
 
     if not decision or decision["action"] == "none":
+        _note_none(db, conv_id, now_minutes)
         return None
 
     action = decision["action"]

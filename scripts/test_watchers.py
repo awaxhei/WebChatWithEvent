@@ -48,6 +48,9 @@ class StubLLM:
 
 def main():
     app.config["TESTING"] = True
+    # v19 起生产流程默认停用这两层（场景观察者/旁白）；这里直接测模块本身，显式打开
+    cw.CHARACTER_DESC_ENABLED = True
+    sw.SCENE_WATCHER_ENABLED = True
     conv = db.create_conversation(1)
     locations.ensure_defaults(db, conv)
     db.add_message(conv, "user", "我们去学校天台吹吹风吧", channel="chat")

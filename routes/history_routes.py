@@ -9,6 +9,7 @@ import core.clock as clock
 import core.locations as locations
 from core.auth import require_auth, ensure_conversation_owner
 from core.database import ChatDB
+from services import life
 from services.time_keeper import init_clock
 
 history_bp = Blueprint("history", __name__)
@@ -28,13 +29,12 @@ def get_conversation(conv_id):
     if denied:
         return denied
 
-    try:
-        db.touch_last_seen(conv_id)        # 打开历史 = 人回来了
-    except Exception:
-        pass
+    # v19：打开历史不算「人回来了」——否则重开 App 时先 GET 历史就把 gap 清零，
+    # 后面的离线结算永远不会触发。presence 由 /api/chat 与 /api/idle 维护。
     messages = db.get_messages(conv_id)
     atmo = db.get_atmosphere(conv_id, limit=100)
-    events = db.get_recent_events(conv_id, limit=50)
+    # v19：近况面板只展示真实发生过的生活事件；旧的故事解读事件不再出现在这里
+    events = db.get_life_events(conv_id, limit=50)
     now = init_clock(db, conv_id)
     location = locations.get_current(db, conv_id)
     player_location = db.get_player_location(conv_id)
@@ -49,6 +49,7 @@ def get_conversation(conv_id):
         "player_location": player_location,
         "co_located": player_location == location,
         "events": events,
+        "life_notes": life.notes_payload(db, conv_id),
         "story_time": clock.format_time(now),
         "story_minutes": now,
         "sync_at": time.time(),
@@ -94,4 +95,26 @@ def delete_conversations():
 @history_bp.route("/api/history/new", methods=["POST"])
 @require_auth
 def new_conversation():
-    return jsonify({"id": db.create_conversation(request.user_id)})
+    """开一个新窗口，生活继续。
+
+    v19：新会话默认继承上一段生活的世界（家、东西、人、生活记忆、近况、时钟、接触），
+    只把聊天记录翻到新的一页。想彻底重来，显式传 {"fresh": true}。
+    以前的「新对话」等于换一个平行世界：说好的事、妈妈、房间全没了。
+    """
+    data = request.get_json(silent=True) or {}
+    fresh = bool(data.get("fresh"))
+    source = ""
+    if not fresh:
+        try:
+            source = db.get_life_source(request.user_id)
+        except Exception as e:
+            print(f"[生活] 查找上一段生活失败: {e}")
+    conv = db.create_conversation(request.user_id)
+    if source:
+        try:
+            now = init_clock(db, source)
+            db.inherit_life(source, conv, now_minutes=now)
+        except Exception as e:
+            print(f"[生活] 继承失败: {e}")
+            source = ""
+    return jsonify({"id": conv, "continued_from": source, "fresh": fresh})

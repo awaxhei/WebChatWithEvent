@@ -167,9 +167,12 @@ def main():
                        scene="公寓客厅", story_minutes=610)
     desc_stub = StubLLM(desc='{"旁白": "呼吸乱了一拍，耳朵压平又慢慢立起来。"}')
     chat_mod.deepseek = desc_stub
+    old_desc_enabled = writer.CHARACTER_DESC_ENABLED
+    writer.CHARACTER_DESC_ENABLED = True   # v19 生产默认关闭，这里单独测旁白模块
     try:
         text = writer.describe(app_db, conv_desc, desc_stub, 611, "")
     finally:
+        writer.CHARACTER_DESC_ENABLED = old_desc_enabled
         chat_mod.deepseek = real_llm
     check("亲密时旁白仍然补写", bool(text), text)
     joined = "\n".join(sp + str(msgs) for sp, msgs in desc_stub.sync_prompts)

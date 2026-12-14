@@ -39,6 +39,7 @@ data class UiState(
     val importing: Boolean = false,
     val toast: String? = null,
     val events: List<EventItem> = emptyList(),
+    val lifeNotes: LifeNotes = LifeNotes(),
     val storySummary: String = "",
     val eventsLoaded: Boolean = false,
     val storyMinutes: Int = 0,
@@ -47,7 +48,6 @@ data class UiState(
     val npcs: List<String> = emptyList(),
     val pushMode: Boolean = false,
     val moodFace: String = "(ᗜ ‸ ᗜ)",
-    val speed: Int = 3,
     val yuxiaDesc: String = "",
     /** 手机面板是不是开着：开着的时候进来的消息不算未读 */
     val phoneOpen: Boolean = false,
@@ -175,7 +175,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 回到前台：把历史、场景、事件重拉一遍
+    /** 回到前台：把历史、场景、近况重拉一遍
      *
      * 后台时通知可能已经先到了，聊天界面却还停在离开前的位置——
      * 这就是「通知比实际聊天早」的观感来源。回前台先对齐一次。
@@ -200,6 +200,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             state = state.copy(
                 screen = Screen.Chat, convId = id, busy = true, error = null,
                 entries = emptyList(), phoneEntries = emptyList(),
+                events = emptyList(), lifeNotes = LifeNotes(), eventsLoaded = false,
             )
             try {
                 loadStickersNow()
@@ -252,7 +253,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     else -> {
                         if (role == "user") {
                             // 动作模式下玩家发的是旁白（「（青梅把拖鞋放到你脚边。）」），
-                            // 不是他说的话：右对齐的玩家动作，不是世界事件
+                            // 不是他说的话：右对齐的玩家动作，不算近况
                             if (content.trimStart().startsWith("（")) {
                                 entries.add(Entry.PlayerAction(content))
                             } else {
@@ -279,6 +280,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             location = obj.optString("location"),
             playerLocation = obj.optString("player_location"),
             coLocated = obj.optBoolean("co_located", true),
+            events = Model.events(obj),
+            lifeNotes = Model.lifeNotes(obj),
+            storySummary = obj.optString("story_summary").ifBlank { state.storySummary },
+            eventsLoaded = true,
             storyTime = obj.optString("story_time"),
             storyMinutes = obj.optInt("story_minutes", state.storyMinutes),
             clockAt = obj.optLong("sync_at", 0L).let { if (it > 0) it * 1000 else System.currentTimeMillis() },
@@ -338,7 +343,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             locations = if (names.isEmpty()) state.locations else names,
             npcs = npcNames,
             moodFace = scene.optString("mood_face").ifBlank { state.moodFace },
-            speed = scene.optInt("speed", state.speed),
         )
         // 环境描写是后台生成的：pending 就隔一会儿再取一次（最多 6 次）
         if (scene.optBoolean("pending", false)) {
@@ -354,9 +358,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ── 故事进展 / 时间 / 会话管理 ───────────────────
+    // ── 近况 / 会话管理 ──────────────────────────────
 
-    /** 故事进展面板的数据（和网页同一个接口） */
+    /** 近况面板的数据（她记着的事 + 真实发生过的近况，和网页同一个接口） */
     fun loadEvents() {
         val conv = state.convId
         if (conv.isEmpty()) return
@@ -365,31 +369,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val res = withContext(Dispatchers.IO) { Api.events(app, conv) }
                 state = state.copy(
                     events = Model.events(res),
+                    lifeNotes = Model.lifeNotes(res),
                     storySummary = res.optString("story_summary").ifBlank { state.storySummary },
                     eventsLoaded = true,
                     storyTime = res.optString("story_time").ifBlank { state.storyTime },
                 )
             } catch (_: Exception) {
-            }
-        }
-    }
-
-    /** 拨时间表盘：和网页一样只往前走、一次最多三天（服务端校验） */
-    fun setTime(hour: Int, minute: Int) {
-        val conv = state.convId
-        if (conv.isEmpty()) return
-        viewModelScope.launch {
-            try {
-                val scene = withContext(Dispatchers.IO) { Api.setTime(app, conv, hour, minute) }
-                applyScene(scene)
-                val from = scene.optString("from")
-                val to = scene.optString("to")
-                if (from.isNotBlank() && to.isNotBlank()) {
-                    appendEntry(false, Entry.Narration("时间流转：$from → $to"))
-                }
-                loadEvents()
-            } catch (e: Exception) {
-                state = state.copy(toast = e.message ?: "时间未调整")
             }
         }
     }
@@ -408,7 +393,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     Prefs.setConvId(app, "")
                     state = state.copy(
                         convId = "", entries = emptyList(), phoneEntries = emptyList(),
-                        events = emptyList(), eventsLoaded = false,
+                        events = emptyList(), lifeNotes = LifeNotes(), eventsLoaded = false,
                     )
                 }
                 state = state.copy(toast = "已删除 ${ids.size} 个会话")
@@ -432,6 +417,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     Api.move(app, conv, if (together) "both" else "player", location)
                 }
                 applyScene(payload)
+                state = state.copy(events = Model.events(payload), eventsLoaded = true)
                 appendEntry(false, Entry.Narration(if (together) "你与尤夏一同前往$location" else "你前往$location"))
             } catch (e: Exception) {
                 state = state.copy(toast = e.message ?: "移动失败")
@@ -439,25 +425,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 行动速度 1..5：只影响她多久自己动一下，等待期仍然是递增的（上限 20 秒） */
-    fun setSpeed(speed: Int) {
-        val conv = state.convId
-        if (conv.isEmpty()) return
-        val value = speed.coerceIn(1, 5)
-        state = state.copy(speed = value)
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { Api.setSpeed(app, conv, value) }
-            } catch (_: Exception) {
-            }
-        }
-    }
-
+    /** 安静一会儿：她不会主动来找你；正常对话不受影响。再点一下让她回来。 */
     fun togglePause() {
         val conv = state.convId
         if (conv.isEmpty()) return
         val next = !state.paused
-        state = state.copy(paused = next)
+        state = state.copy(
+            paused = next,
+            toast = if (next) "安静一会儿：她不会主动找你" else "好，她回来了",
+        )
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { Api.pause(app, conv, next) }
@@ -507,7 +483,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         streamRaw = ""
         viewModelScope.launch { withContext(Dispatchers.IO) { noteSeen() } }
         loadEvents()
-        // 世界侧是另一个流：她的动作与神态、随机事件、事件面板都在里面。
+        // 生活侧是另一个流：她的动作与神态、偶发的小事、近况都在里面。
         // 网页一直在跑这个流，App 以前根本没接，所以手机上永远看不到动作描写。
         viewModelScope.launch {
             try {
@@ -565,7 +541,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 true,
                 Entry.Npc(ev.optString("name").ifBlank { "对方" }, ev.optString("content"))
             )
-            "world_narration" -> appendEntry(phone, Entry.Narration(ev.optString("content")))
+            "world_narration" -> {
+                appendEntry(phone, Entry.Narration(ev.optString("content")))
+                loadEvents()   // 偶发的小事也会记进近况
+            }
             // 她的「动作」：这一轮她自己写下的动作，按发生顺序落在时间线上
             "yuxia_action" -> {
                 val text = ev.optString("content")
@@ -576,20 +555,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // 睡着/睁眼这类旁白是当面才看得见的事，手机通道里不该出现
                 if (text.isNotBlank() && !phone) appendEntry(false, Entry.StateDesc(text))
             }
-            "scene_discovered" -> {
-                val where = ev.optString("location")
-                if (where.isNotBlank()) {
-                    appendEntry(false, Entry.Narration(
-                        (if (ev.optBoolean("created")) "发现新场景：" else "进入场景：") + where))
-                }
-            }
             "story_summary" -> {
                 val summary = ev.optString("content")
                 if (summary.isNotBlank()) state = state.copy(storySummary = summary)
             }
-            "autonomy" -> handleAutonomy(ev)
+            "autonomy" -> {
+                handleAutonomy(ev)
+                if (ev.optString("action") == "move" || ev.optString("action") == "lead") loadEvents()
+            }
+            "life_notes" -> loadEvents()   // 她记住了新的事：刷新「她记着的事」
             "event_update" -> {
-                // 世界引擎推来的最新事件（和网页右侧面板同一个数据源）
+                // 生活侧推来的最新近况（和网页右侧面板同一个数据源）
                 if (ev.has("events")) {
                     state = state.copy(events = Model.events(ev), eventsLoaded = true)
                 }
@@ -818,6 +794,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (it > 0) it * 1000 else System.currentTimeMillis()
                     },
                 )
+                // 她自己换地方 / 动手做了事：近况里也要跟着更新
+                if (action == "move" || action == "lead" || action == "act") loadEvents()
                 withContext(Dispatchers.IO) { noteSeen() }
             } catch (_: Exception) {
             }

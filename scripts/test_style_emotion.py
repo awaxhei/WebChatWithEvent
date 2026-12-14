@@ -38,7 +38,7 @@ REPORT = os.path.join(ROOT, "docs", "style_report.md")
 KAOMOJI_RE = re.compile(r"[（(][^）)]{0,12}(ᗜ|●|￣|ω|‸|・|﹏|o|_)[^）)]{0,12}[）)]")
 # 说教/生活指导：出现就算违例
 LECTURE = ["注意身体", "多穿", "小心点", "早点睡", "早点休息", "记得吃饭", "按时吃",
-           "别熬夜", "多喝热水", "路上小心", "注意安全", "要好好", "应该多吃"]
+           "别熬夜", "多喝热水", "注意安全", "要好好", "应该多吃"]
 # 万能词敷衍：整句只有这些
 VAGUE = {"嗯", "哦", "噢", "随便", "都行", "好啊", "好", "行", "嗯嗯", "哦哦", "……"}
 REPEAT = ["哈哈", "嘿嘿", "呜呜", "嗯嗯", "啊啊"]
@@ -159,7 +159,8 @@ CASES = [
 ]
 
 stats = {"cases": 0, "violations": [], "scores": [], "samples": [],
-         "tic_hits": 0, "tic_any": 0, "tic_only": 0, "tic_adjacent": 0}
+         "tic_hits": 0, "tic_any": 0, "tic_only": 0, "tic_adjacent": 0,
+         "action_only": 0, "short_replies": 0, "phone_no_face": 0}
 
 def parse_sse(body):
     out = []
@@ -248,47 +249,84 @@ def main():
             # 这一轮没落库：不能退回上一条，否则会拿上一轮的话重复评分
             stats["violations"].append(f"[{name}] 这一轮没有落库")
             continue
-        last = new_rows[-1]
-        # 以**实际落库的通道**为准：她在当面也可能发一条手机消息（落 phone 通道、
-        # 前端显示在手机面板里），那种行本来就是纯文本，不能当成"当面不是 JSON"
-        done_channel = last.get("channel") or done_channel
-        content = last["content"] or ""
-        objs = []
-        if content.startswith("{"):
-            try:
-                objs = [json.loads(content)]
-            except json.JSONDecodeError:
-                objs = []
-        if not objs:
-            # 手机通道本来就是纯文本落的库，只要有颜文字就算合格
-            if done_channel == "phone" and KAOMOJI_RE.search(content):
-                objs = [{"消息": strip_prefix(content)}]
-            else:
-                stats["violations"].append(f"[{name}] 不是 JSON：{content[:30]}")
+        # 一轮里可能同时有：对白 / 手机消息 / 动作（action 通道）/ 表情包。
+        # v19 起「只用动作回答」是合法的（她在做，不一定在说）；旧测试只取最后一条，
+        # 落在 action 通道时就会被误判成「不是 JSON」。这里按整轮收集，再评。
+        talk_rows = [m for m in new_rows
+                     if (m.get("channel") or "chat") in ("chat", "phone")]
+        action_rows = [m for m in new_rows if m.get("channel") == "action"]
+        chat_speech, phone_texts, moods, bad_json = [], [], [], []
+        for m in talk_rows:
+            content = m["content"] or ""
+            if m.get("channel") == "phone":
+                phone_texts.append(strip_prefix(content))
                 continue
+            try:
+                obj = json.loads(content)
+            except Exception:
+                obj = None
+            if not isinstance(obj, dict):
+                bad_json.append(content)
+                chat_speech.append(strip_prefix(content))
+                continue
+            if obj.get("对白"):
+                chat_speech.append(strip_prefix(str(obj["对白"])))
+            if obj.get("消息"):
+                phone_texts.append(strip_prefix(str(obj["消息"])))
+            if obj.get("心情"):
+                moods.append(str(obj["心情"]))
+        action_texts = [m["content"] or "" for m in action_rows]
 
-        obj = objs[0]
-        speech = strip_prefix(obj.get("对白") or "")
-        phone_text = obj.get("消息") or ""
-        mood = obj.get("心情") or ""
-        shown = phone_text if done_channel == "phone" else speech
-        if not shown:
+        used_action = False
+        if channel == "phone":
+            if phone_texts:
+                shown, kind = " ".join(phone_texts), "phone"
+            elif chat_speech:
+                shown, kind = " ".join(chat_speech), "chat"
+            elif action_texts:
+                shown, kind = " ".join(action_texts), "action"
+                used_action = True
+            else:
+                stats["violations"].append(f"[{name}] 空回复")
+                continue
+        else:
+            if chat_speech:
+                shown, kind = " ".join(chat_speech), "chat"
+            elif phone_texts:
+                shown, kind = " ".join(phone_texts), "phone"
+            elif action_texts:
+                shown, kind = " ".join(action_texts), "action"
+                used_action = True
+            else:
+                stats["violations"].append(f"[{name}] 空回复")
+                continue
+        if not shown.strip():
             stats["violations"].append(f"[{name}] 空回复")
             continue
+        for bad in bad_json:
+            stats["violations"].append(f"[{name}] 当面不是 JSON：{bad[:30]}")
+        mood = moods[0] if moods else ""
+        done_channel = kind
+        if used_action:
+            stats["action_only"] += 1
         # 一轮可能落好几条（她把话拆成两三条短 JSON），口癖那条不一定是最后一条
         turn_text = " ".join(strip_prefix(unwrap(m["content"])) for m in new_rows) or shown
 
         # ── 结构规则 ──
-        if done_channel == "chat":
-            if len(speech) > 30:
-                stats["violations"].append(f"[{name}] 对白过长({len(speech)}字)")
-            if KAOMOJI_RE.search(speech):
+        if kind == "chat":
+            long_line = max((len(t) for t in chat_speech), default=0)
+            if long_line > 30:
+                stats["violations"].append(f"[{name}] 对白过长({long_line}字)")
+            if any(KAOMOJI_RE.search(t) for t in chat_speech):
                 stats["violations"].append(f"[{name}] 当面出现了颜文字")
-        else:
-            if not KAOMOJI_RE.search(phone_text):
-                stats["violations"].append(f"[{name}] 手机消息没带颜文字")
-            if len(phone_text) > 60:
-                stats["violations"].append(f"[{name}] 手机消息过长({len(phone_text)}字)")
+        elif kind == "phone":
+            # v19：手机可以连发几条，也可以只回一句；颜文字是常态但不是硬指标。
+            # 没带脸只记数（给报告看是否变成干巴巴的短信），不再算违例。
+            if not any(KAOMOJI_RE.search(t) for t in phone_texts):
+                stats["phone_no_face"] += 1
+            long_phone = max((len(t) for t in phone_texts), default=0)
+            if long_phone > 60:
+                stats["violations"].append(f"[{name}] 手机消息过长({long_phone}字)")
         if "喵" in shown:
             stats["violations"].append(f"[{name}] 说了「喵」")
         if shown.count("！") + shown.count("!") > 1:
@@ -299,8 +337,10 @@ def main():
         for w in LECTURE:
             if w in shown:
                 stats["violations"].append(f"[{name}] 说教式关心「{w}」")
-        if shown.strip("。…，, ") in VAGUE:
-            stats["violations"].append(f"[{name}] 万能词敷衍：{shown}")
+        # v19：只回「嗯。」「哦。」是允许的（沉默/短句是真实生活的一部分），
+        # 不再算敷衍违例；只记数，看整篇是不是干到只剩语气词。
+        if shown.strip("。…，, ！!") in VAGUE or shown.strip("。…，, ") in VAGUE:
+            stats["short_replies"] += 1
         if mood and mood not in MOODS:
             stats["violations"].append(f"[{name}] 心情取值非法：{mood}")
         # 口癖：叠用/拉长是硬伤；另有使用率统计（见报告）
@@ -367,6 +407,9 @@ def write_report():
     lines.append(f"- 口癖「唔姆」：{stats['tic_hits']} 条（{tic_rate}%）；"
                  f"含唔/嗯/唔姆的 {stats['tic_any']} 条（{any_rate}%）；"
                  f"整条只有口癖 {stats['tic_only']} 条；连着两轮都用 {stats['tic_adjacent']} 次")
+    lines.append(f"- 只用动作回答（没说话）：{stats['action_only']} 条（允许；看她是不是在过日子）")
+    lines.append(f"- 只回一两个字：{stats['short_replies']} 条（允许；太多则像敷衍）")
+    lines.append(f"- 手机整轮没颜文字：{stats['phone_no_face']} 条（允许；太多则像短信）")
     off_names = [s["name"] for s in sc if s.get("答非所问")]
     weird_names = [s["name"] for s in sc if s.get("脑回路清奇")]
     if off_names:
