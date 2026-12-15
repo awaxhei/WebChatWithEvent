@@ -428,6 +428,22 @@ private fun MoodAvatar(face: String, grouped: Boolean = false) {
 private fun EntryRow(entry: Entry, baseUrl: String, currentFace: String = "(ᗜ ‸ ᗜ)",
                      grouped: Boolean = false) {
     when (entry) {
+        is Entry.TimeDivider -> Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                entry.label,
+                modifier = Modifier
+                    .padding(top = 8.dp, bottom = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFFF1F0F5))
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF94A3B8),
+            )
+        }
+
         is Entry.Me -> Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,

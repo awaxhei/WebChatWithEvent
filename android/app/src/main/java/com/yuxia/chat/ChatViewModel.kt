@@ -225,6 +225,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val entries = ArrayList<Entry>()
         val phoneEntries = ArrayList<Entry>()
         var lastState = ""
+        val lifeStart = obj.optString("life_start_date")
+        var lastDividerMin = 0
         val messages = obj.optJSONArray("messages")
         if (messages != null) {
             for (i in 0 until messages.length()) {
@@ -232,6 +234,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val channel = row.optString("channel").ifBlank { "chat" }
                 val role = row.optString("role")
                 val content = row.optString("content")
+                // 对话时间线：隔了半小时以上或换天，插一条真实日期
+                val sm = row.optInt("story_minutes", 0)
+                if (channel != "phone" && channel != "state" && sm > 0) {
+                    val sameDay = lastDividerMin > 0 && sm / 1440 == lastDividerMin / 1440
+                    if (lastDividerMin == 0 || !sameDay || sm - lastDividerMin >= 30) {
+                        val label = if (lifeStart.isNotBlank()) {
+                            Model.formatWallMinutes(lifeStart, sm)
+                        } else {
+                            Model.formatStoryMinutes(sm)
+                        }
+                        entries.add(Entry.TimeDivider(label))
+                        lastDividerMin = sm
+                    }
+                }
                 when (channel) {
                     "phone" -> {
                         val speaker = row.optString("speaker").trim()

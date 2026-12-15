@@ -77,6 +77,9 @@ sealed interface Entry {
 
     /** 现场 NPC 说的话 */
     data class Npc(val name: String, val text: String) : Entry
+
+    /** 对话时间线里的真实时间分隔（隔了半小时以上/换天） */
+    data class TimeDivider(val label: String) : Entry
 }
 
 object Model {

@@ -32,6 +32,7 @@ import routes.chat_routes as chat_mod        # noqa: E402
 import services.autonomy as autonomy         # noqa: E402
 import services.event_engine as events       # noqa: E402
 import services.life as life                 # noqa: E402
+import services.intimacy as intimacy         # noqa: E402
 import services.npc as npc                   # noqa: E402
 import services.world_context as world_context  # noqa: E402
 from config import (                         # noqa: E402
@@ -438,9 +439,59 @@ def main():
     acts = [m["content"] for m in app_db.get_messages(conv_pron) if m["channel"] == "action"]
     check("动作里的「他」被改成「她」", bool(acts) and "他" not in acts[0], str(acts))
 
-    # ── 10) 人设瘦身与负面空间：允许沉默/动作不是每轮；不再写绝对化「不会推开」
+    # ── 9b) v8.3：接触不再要她每轮自报；没写时由小判定补，门控仍生效
+    class ContactStub:
+        def __init__(self, verdict="2"):
+            self.verdict = verdict
+            self.contact_calls = 0
+            self.stream_prompt = ""
+
+        def chat_stream(self, messages, system_prompt="", api_key_override=None, temperature=0.7):
+            self.stream_prompt = system_prompt
+            yield '{"对白": "……嗯。"}'
+
+        def chat_sync(self, messages, system_prompt="", **kw):
+            if "身体接触程度" in (system_prompt or ""):
+                self.contact_calls += 1
+                return self.verdict
+            return "{}"
+
+    conv_auto = new_conv(user, place="公寓客厅", both=True, with_user=False)
+    app_db.set_story_minutes(conv_auto, 700)
+    app_db.add_message(conv_auto, "user", "抱紧一点", channel="chat")
+    stub_auto = ContactStub("2")
+    chat_mod.deepseek = stub_auto
+    try:
+        r = c.post("/api/chat", json={"conversation_id": conv_auto, "message": "抱紧一点"})
+        r.data.decode("utf-8")
+    finally:
+        chat_mod.deepseek = real_llm
+    level, at = app_db.get_contact_level(conv_auto)
+    check("她没写接触时，小判定会补上真实程度", level == 2 and at > 0,
+          f"{level}@{at}")
+    check("判定确实被调用了", stub_auto.contact_calls >= 1, str(stub_auto.contact_calls))
+    allowed, why = events.event_gate(app_db, conv_auto, at + 1)
+    check("补判出的亲密仍会让世界安静", allowed is False and "亲密" in why, why)
+
+    # 她若自己写了 `接触`（旧格式/显式声明），以她为准，不再多判一次
+    conv_decl = new_conv(user, place="公寓客厅", both=True, with_user=False)
+    stub_decl = ContactStub("0")
+    stub_decl.chat_stream = lambda *a, **k: iter(['{"对白": "……嗯。", "接触": "亲密"}'])
+    chat_mod.deepseek = stub_decl
+    try:
+        r = c.post("/api/chat", json={"conversation_id": conv_decl, "message": "抱紧一点"})
+        r.data.decode("utf-8")
+    finally:
+        chat_mod.deepseek = real_llm
+    check("她显式写了接触时以她为准", app_db.get_contact_level(conv_decl)[0] == 2)
+    # 开聊前那一次「还没有任何声明」的初始判定最多 1 次；回复后因为她自己写了就不再补判
+    check("显式声明后回复后不再补判", stub_decl.contact_calls <= 1,
+          str(stub_decl.contact_calls))
+
     with open(os.path.join(ROOT, "yuxia_prompt.txt"), encoding="utf-8") as f:
         prompt = f.read()
+    check("人设不再要求每轮自报接触", "每条回复都带一个" not in prompt
+          and "给系统看" not in prompt, prompt[-900:])
     check("人设不再写死「我不会把她推开」", "我不会把她推开" not in prompt)
     check("人设允许沉默/不必每轮接梗", "沉默和停顿是允许的" in prompt,
           prompt[-1200:])

@@ -359,6 +359,25 @@ class ChatManager {
         const el = document.getElementById('charClock');
         if (el) el.textContent = text || '';
     }
+    /** 对话时间线里的时间分隔：隔了半小时以上或换了天，就插一条真实日期 */
+    _maybeTimeDivider(minutes) {
+        const m = Number(minutes || 0);
+        if (!m) return;
+        const last = this._lastTimelineMin || 0;
+        const sameDay = Math.floor(m / 1440) === Math.floor(last / 1440);
+        if (last && sameDay && (m - last) < 30) return;
+        if (last && m < last) return;
+        this._lastTimelineMin = m;
+        const label = this.lifeStartDate
+            ? formatWallClock(m, this.lifeStartDate)
+            : formatStoryMinutes(m);
+        const div = document.createElement('div');
+        div.className = 'time-divider';
+        const span = document.createElement('span');
+        span.textContent = label;
+        div.appendChild(span);
+        this.messagesContainer.appendChild(div);
+    }
     _applyStoryTime(data) {
         if (!data) return;
         if (data.life_start_date) this.lifeStartDate = data.life_start_date;
@@ -581,6 +600,8 @@ class ChatManager {
         const isPushCmd = this.pushMode;
         if (this.pushMode) this.togglePushMode();
         const viaPhone = forceChannel === 'phone' || !this.coLocated;
+        // 离上一段对话隔了很久：先插一条真实时间，别让时间悄悄跳过去
+        if (!viaPhone && this.storyMinutes) this._maybeTimeDivider(this.storyMinutes);
         if (sticker) {
             // 发表情包：本机先渲染成图片，她的回应照常走流式
             if (viaPhone) {
@@ -1028,6 +1049,7 @@ class ChatManager {
         this._lifeSource = '';
         this._rememberConv(convId);
         this._lastRenderedCount = 0;
+        this._lastTimelineMin = 0;
         this.messagesContainer.innerHTML = '';
         try {
             const res = await authFetch(`/api/history/${convId}`);
@@ -1041,6 +1063,7 @@ class ChatManager {
             const chatOnly = msgs.filter(m => (m.channel || 'chat') !== 'state');
             if (chatOnly.length > 0) {
                 msgs.forEach((msg) => {
+                    if (Number(msg.story_minutes) > 0) this._maybeTimeDivider(msg.story_minutes);
                     const ch = msg.channel || 'chat';
                     if (ch === 'state') {
                         this._renderYuxiaState(msg.content);   // 只保留最后一条神态描写
@@ -1132,6 +1155,7 @@ class ChatManager {
         this.currentConvId = '';
         this._rememberConv('');
         this.storyMinutes = 0; this._clockAt = 0; this.lifeStartDate = '';
+        this._lastTimelineMin = 0;
         this.messagesContainer.innerHTML = '';
         this.coLocated = true;
         this._setPaused(false);

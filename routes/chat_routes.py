@@ -745,7 +745,9 @@ def chat():
     if co_located:
         try:
             _level, _at = db.get_contact_level(conv_id)
-            if _at == 0:
+            # 还没有过声明，或上次判定已经过去一阵：先判一次当前氛围。
+            # 之后每一轮回复完、她没自己写 `接触` 时，还会再补判一次。
+            if _at == 0 or (now_minutes - _at) > 10:
                 intimacy.classify(db, conv_id, deepseek, api_key, now_minutes)
         except Exception as e:
             print(f"[接触判定] 跳过: {e}")
@@ -928,6 +930,7 @@ def chat():
                                max_actions=4 if heat >= 2 else (3 if heat == 1 else 2),
                                action_limit=32 if heat >= 2 else 24, heat=heat)
         actions = reply["actions"]
+        contact_declared = bool(reply.get("contact_declared"))
         if db.get_total_message_count(conv_id) == wrote_before:
             # 模型一个字都没给（54 轮试玩里出现过一次空回复）：再要一次，
             # 明确要一句最短的话或一个动作，别让玩家对着空气等
@@ -946,8 +949,17 @@ def chat():
                                    max_actions=4 if heat >= 2 else (3 if heat == 1 else 2),
                                    action_limit=32 if heat >= 2 else 24, heat=heat)
             actions = retry["actions"] or actions
+            if retry.get("contact_declared"):
+                contact_declared = True
             if retry.get("phone"):
                 reply["phone"] = retry["phone"]
+        # v8.3：接触不再要求她每轮自报。她没写时，用一次很小的判定看这一轮
+        # 到底贴到什么程度（不扫关键词，也不让她填表）；结果供随机事件门控与下一轮用。
+        if co_located and not contact_declared:
+            try:
+                intimacy.classify(db, conv_id, deepseek, api_key, now_minutes)
+            except Exception as e:
+                print(f"[接触判定] 回复后补判跳过: {e}")
         # 她说「我去问问妈妈」时，让妈妈真的回一条（只在模型没自己写出说话人时补）
         if not any((p.get("speaker") or "") for p in reply.get("phone") or []):
             spoken_now = []
@@ -1032,11 +1044,11 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
     `max_actions` / `action_limit`：贴在一起的时候放宽——她的反应本来就该多几条，
     不会被「一轮最多两条动作」的常规上限砍掉。
     `heat >= 2` 时不接受新的真人进了房间（电话联系人除外）。
-    返回 {"actions": [...], "phone": [{"speaker","text"}]}：
+    返回 {"actions": [...], "phone": [...], "contact_declared": bool}：
     调用方可以把这一轮的动作和「不是她发的」手机消息立刻推给前端。
     """
     clean = (full or "").strip()
-    out = {"actions": [], "phone": []}
+    out = {"actions": [], "phone": [], "contact_declared": False}
     if not clean:
         return out
 
@@ -1075,10 +1087,12 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
         meta = entities.apply_reply(db, conv_id, obj, yuxia_loc,
                                     allow_people=heat < 2)
         speaker = meta.get("speaker") or ""
-        # 她自己声明的身体接触程度：随机事件门控读它，不再去扫最近消息里的词。
+        # 她自己声明的身体接触程度（旧格式/偶尔仍会写）：随机事件门控读它。
+        # v8.3 起不再要求每轮自报；没写时由小判定在回复后补一次。
         # 异地时只能是 0，不认「隔着手机亲密」这种声明。
         if allow_actions and obj.get("接触") is not None:
-            intimacy.record(db, conv_id, obj.get("接触"), now_minutes)
+            if intimacy.record(db, conv_id, obj.get("接触"), now_minutes) is not None:
+                out["contact_declared"] = True
         if obj.get("对白"):
             # 她的多个短句要分开一条条发：按句号切成几个气泡，太长的再按逗号拆。
             # 异地时先收着，下面统一转成手机消息发出去（以前这里带着 can_speak 判断，
