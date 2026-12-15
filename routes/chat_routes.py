@@ -523,6 +523,14 @@ def _attach_sticker_images(rows, msgs):
     return msgs
 
 
+def _event_feed(conv_id, events):
+    """给近况事件补上真实日期标签，供界面按「12月15日 周二」分组。"""
+    try:
+        return clock.decorate_events(events, db.get_life_start_date(conv_id))
+    except Exception:
+        return events
+
+
 def _scene_payload(conv_id, api_key):
     now = time_keeper.init_clock(db, conv_id)
     view = scenes.scene_view(db, conv_id, locations.get_current(db, conv_id), now,
@@ -537,8 +545,10 @@ def _scene_payload(conv_id, api_key):
     view["paused"] = db.is_paused(conv_id)
     try:
         view["life_start_date"] = db.get_life_start_date(conv_id)
+        view["wall_time"] = clock.format_wall_time(now, view["life_start_date"])
     except Exception:
         view["life_start_date"] = ""
+        view["wall_time"] = ""
     # 她的心情（界面头像画成对应的颜文字）与行动速度
     try:
         view["mood"] = db.get_yuxia_mood(conv_id) or MOOD_DEFAULT
@@ -702,6 +712,11 @@ def chat():
     now_minutes, keyword_jump = time_keeper.apply_message_tick(
         db, conv_id, "" if sticker_row else user_message)
     story_time = clock.format_time(now_minutes)
+    try:
+        life_start_date = db.get_life_start_date(conv_id)
+    except Exception:
+        life_start_date = ""
+    wall_time = clock.format_wall_time(now_minutes, life_start_date)
     db.add_message(conv_id, "user",
                    _stored_user_content(sticker_path, sticker_desc, user_message, sticker_feel),
                    channel=channel, scene=player_loc, story_minutes=now_minutes)
@@ -806,6 +821,9 @@ def chat():
                                       deepseek, api_key,
                                       actual_location=yuxia_loc)
                      if SCHEDULE_ENABLED else "")
+    # 她今天后面还有自己的安排（课/饭/图书馆/睡觉）：不是只有眼前这一句
+    plan_here = (schedule.day_plan(db, conv_id, now_minutes, "yuxia", limit=2)
+                 if SCHEDULE_ENABLED else "")
     state_block = state_engine.block(db, conv_id)
     # 贴在一起的时候，她的反应要写得比平时多（见 services/intimacy.py）
     contact_block = intimacy.chat_block(heat, co_located)
@@ -818,7 +836,7 @@ def chat():
     # 她的动作不单独成块：它作为一条 action 消息在历史时间线里（见 _context_window），
     # 两个模型读同一份历史，就不必在提示词里再强调一遍。
     blocks = "\n\n".join(b for b in (world, place, life_here, scene_here, schedule_here,
-                                     props_here, npcs_here, contacts_here,
+                                     plan_here, props_here, npcs_here, contacts_here,
                                      state_block, contact_block, tic_hint) if b)
     system_prompt = f"{CHAT_PROMPT}\n\n"
     if blocks:
@@ -840,6 +858,7 @@ def chat():
 
         yield _sse({"type": "conv_id", "id": conv_id})
         yield _sse({"type": "story_time", "content": story_time,
+                    "wall_time": wall_time, "life_start_date": life_start_date,
                     "minutes": now_minutes,
                     "jump": keyword_jump, "reason": "关键词规则" if keyword_jump else ""})
         if moved:
@@ -1224,7 +1243,7 @@ def move(conv_id):
         payload["who"] = who
         payload["from_location"] = from_yuxia
         payload["from_player_location"] = from_player
-        payload["events"] = db.get_life_events(conv_id, limit=50)
+        payload["events"] = _event_feed(conv_id, db.get_life_events(conv_id, limit=50))
         return jsonify(payload)
 
     name, created = locations.resolve(db, conv_id, target)
@@ -1251,7 +1270,7 @@ def move(conv_id):
     payload["from_location"] = from_yuxia
     payload["from_player_location"] = from_player
     # 转场事件也回传一份：近况面板要立刻能看到，不必等下一轮
-    payload["events"] = db.get_life_events(conv_id, limit=50)
+    payload["events"] = _event_feed(conv_id, db.get_life_events(conv_id, limit=50))
     return jsonify(payload)
 
 
@@ -1487,6 +1506,10 @@ def idle(conv_id):
         acted = {"action": "move", "text": "", "channel": "",
                  "location": sched_move["to"], "visible": True, "scheduled": True}
     now_after = time_keeper.init_clock(db, conv_id)
+    try:
+        idle_start = db.get_life_start_date(conv_id)
+    except Exception:
+        idle_start = ""
     payload = {"acted": bool(acted), "action": (acted or {}).get("action"),
                "text": (acted or {}).get("text", ""),
                "channel": (acted or {}).get("channel", ""),
@@ -1495,6 +1518,8 @@ def idle(conv_id):
                "scheduled": bool((acted or {}).get("scheduled") or sched_moved),
                # 时钟一直在走：哪怕她这次什么都没做，客户端也要拿到最新时间
                "story_time": clock.format_time(now_after),
+               "wall_time": clock.format_wall_time(now_after, idle_start),
+               "life_start_date": idle_start,
                "story_minutes": now_after,
                "sync_at": time.time(),
                "unread": db.get_phone_unread(conv_id)}
@@ -1504,7 +1529,7 @@ def idle(conv_id):
         # 日程搬了人 + 她同时说了句话：也把新场景回传，别让位置标签停在旧地方
         payload["scene"] = _scene_payload(conv_id, api_key)
     if acted and acted.get("action") == "act":
-        payload["events"] = db.get_life_events(conv_id, limit=50)
+        payload["events"] = _event_feed(conv_id, db.get_life_events(conv_id, limit=50))
     return jsonify(payload)
 
 
@@ -1555,7 +1580,13 @@ def atmosphere(conv_id):
             jump = time_keeper.observe(db, conv_id, deepseek, recent, api_key=api_key)
             if jump:
                 now = time_keeper.init_clock(db, conv_id)
+                try:
+                    start_d = db.get_life_start_date(conv_id)
+                except Exception:
+                    start_d = ""
                 yield _sse({"type": "story_time", "content": clock.format_time(now),
+                            "wall_time": clock.format_wall_time(now, start_d),
+                            "life_start_date": start_d,
                             "jump": jump["jump"], "reason": jump.get("reason", ""),
                             "from": jump["from"], "to": jump["to"]})
 
@@ -1599,7 +1630,7 @@ def atmosphere(conv_id):
                             "content": acted["text"] if acted.get("visible") else "",
                             "visible": bool(acted.get("visible"))})
                 yield _sse({"type": "event_update",
-                            "events": db.get_life_events(conv_id, limit=50),
+                            "events": _event_feed(conv_id, db.get_life_events(conv_id, limit=50)),
                             "has_push": False, "push_hint": ""})
             else:
                 yield _sse({"type": "autonomy", "action": acted["action"],
@@ -1607,8 +1638,14 @@ def atmosphere(conv_id):
             # 自主行动也会推进故事时间（做事 2 分钟、说话 1 分钟），页面上的时钟要跟上
             try:
                 now_after = time_keeper.init_clock(db, conv_id)
+                try:
+                    start_d = db.get_life_start_date(conv_id)
+                except Exception:
+                    start_d = ""
                 yield _sse({"type": "story_time",
                             "content": clock.format_time(now_after),
+                            "wall_time": clock.format_wall_time(now_after, start_d),
+                            "life_start_date": start_d,
                             "minutes": now_after,
                             "sync_at": time.time()})
             except Exception:

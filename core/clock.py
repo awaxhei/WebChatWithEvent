@@ -10,12 +10,14 @@
 显示格式：第 N 天 HH:MM
 """
 import re
+from datetime import date, timedelta
 
 from config import (
     CLOCK_START_MINUTES, CLOCK_MINUTES_PER_TURN, CLOCK_MAX_JUMP_MINUTES,
 )
 
 DAY_MINUTES = 1440
+_WEEKDAYS = "一二三四五六日"
 
 # 跳跃类型 → (目标小时, 目标分钟, 是否跳到次日)
 JUMP_TARGETS = {
@@ -68,9 +70,60 @@ def cn_number(n):
 
 
 def format_time(minutes):
-    """第 N 天 HH:MM（N 用中文数字，和前端事件面板的分组方式一致）"""
+    """第 N 天 HH:MM（内部/提示词用；界面用 format_wall_time 显示真实日期）"""
     h, m = time_of_day(minutes)
     return f"第{cn_number(day_of(minutes))}天 {h:02d}:{m:02d}"
+
+
+def wall_date(minutes, start_date):
+    """故事分钟 + 生活起始日 → 真实日期（date）；不可用时返回 None"""
+    raw = (start_date or "").strip()[:10]
+    if not raw:
+        return None
+    try:
+        base = date.fromisoformat(raw)
+    except Exception:
+        return None
+    return base + timedelta(days=max(0, int(minutes) // DAY_MINUTES))
+
+
+def day_label(minutes, start_date):
+    """「12月15日 周二」；没有起始日返回空串"""
+    d = wall_date(minutes, start_date)
+    if d is None:
+        return ""
+    return f"{d.month}月{d.day}日 周{_WEEKDAYS[d.weekday()]}"
+
+
+def format_wall_time(minutes, start_date):
+    """界面用的真实时间：「12月15日 周二 16:53」。
+
+    故事内部仍以 story_minutes 为准；起始日是这段生活的第 1 天。
+    旧会话生活起始日由 v20 迁移回填为创建日，所以不会显示成 1970 或「第 1 天」。
+    """
+    d = wall_date(minutes, start_date)
+    if d is None:
+        return ""
+    h, m = time_of_day(minutes)
+    return f"{d.month}月{d.day}日 周{_WEEKDAYS[d.weekday()]} {h:02d}:{m:02d}"
+
+
+def decorate_events(events, start_date):
+    """给事件补上真实日期标签（day_label / wall_time），供近况面板分组与调试。"""
+    out = []
+    for ev in events or []:
+        if not isinstance(ev, dict):
+            out.append(ev)
+            continue
+        item = dict(ev)
+        minutes = parse_display_time(item.get("story_time") or "")
+        if minutes is not None:
+            label = day_label(minutes, start_date)
+            if label:
+                item["day_label"] = label
+                item["wall_time"] = format_wall_time(minutes, start_date)
+        out.append(item)
+    return out
 
 
 def parse_hhmm(text):

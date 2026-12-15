@@ -29,9 +29,16 @@ def init_events(conv_id):
         now = init_clock(db, conv_id)
         db.mark_events_initialized(conv_id)
         events = db.get_life_events(conv_id, limit=50)
+        try:
+            life_start = db.get_life_start_date(conv_id)
+        except Exception:
+            life_start = ""
+        events = clock.decorate_events(events, life_start)
         return jsonify({
             "success": True,
             "story_time": clock.format_time(now),
+            "wall_time": clock.format_wall_time(now, life_start),
+            "life_start_date": life_start,
             "story_summary": events[-1]["description"] if events else "",
             "events": events,
             "life_notes": life.notes_payload(db, conv_id),
@@ -50,10 +57,17 @@ def get_events(conv_id):
         return denied
     now = init_clock(db, conv_id)
     events = db.get_life_events(conv_id, limit=50)
+    try:
+        life_start = db.get_life_start_date(conv_id)
+    except Exception:
+        life_start = ""
+    events = clock.decorate_events(events, life_start)
     return jsonify({
         "events": events,
         "life_notes": life.notes_payload(db, conv_id),
         "story_time": clock.format_time(now),
+        "wall_time": clock.format_wall_time(now, life_start),
+        "life_start_date": life_start,
         "initialized": db.is_events_initialized(conv_id),
         "location": db.get_current_location(conv_id),
         # 和 /api/history 一致：最新一条真实近况（网页近况栏顶部那行）

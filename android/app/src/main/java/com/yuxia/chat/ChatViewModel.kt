@@ -31,6 +31,8 @@ data class UiState(
     val coLocated: Boolean = true,
     val sceneDesc: String = "",
     val storyTime: String = "",
+    /** 这段生活的真实起始日（YYYY-MM-DD）；界面显示真实日期用 */
+    val lifeStartDate: String = "",
     val paused: Boolean = false,
     val locations: List<String> = emptyList(),
     val stickers: List<StickerItem> = emptyList(),
@@ -286,7 +288,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             lifeNotes = Model.lifeNotes(obj),
             storySummary = obj.optString("story_summary").ifBlank { state.storySummary },
             eventsLoaded = true,
-            storyTime = obj.optString("story_time"),
+            storyTime = obj.optString("wall_time").ifBlank { obj.optString("story_time") },
+            lifeStartDate = obj.optString("life_start_date").ifBlank { state.lifeStartDate },
             storyMinutes = obj.optInt("story_minutes", state.storyMinutes),
             clockAt = obj.optLong("sync_at", 0L).let { if (it > 0) it * 1000 else System.currentTimeMillis() },
             unread = if (state.phoneOpen) 0 else obj.optInt("unread", 0),
@@ -336,7 +339,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             coLocated = scene.optBoolean("co_located", true),
             sceneDesc = scene.optString("player_description").ifBlank { scene.optString("description") },
             yuxiaDesc = scene.optString("yuxia_description").ifBlank { scene.optString("description") },
-            storyTime = scene.optString("story_time").ifBlank { state.storyTime },
+            storyTime = scene.optString("wall_time").ifBlank {
+                scene.optString("story_time").ifBlank { state.storyTime }
+            },
+            lifeStartDate = scene.optString("life_start_date").ifBlank { state.lifeStartDate },
             storyMinutes = scene.optInt("story_minutes", state.storyMinutes),
             clockAt = scene.optLong("sync_at", 0L).let {
                 if (it > 0) it * 1000 else System.currentTimeMillis()
@@ -374,7 +380,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     lifeNotes = Model.lifeNotes(res),
                     storySummary = res.optString("story_summary").ifBlank { state.storySummary },
                     eventsLoaded = true,
-                    storyTime = res.optString("story_time").ifBlank { state.storyTime },
+                    storyTime = res.optString("wall_time").ifBlank {
+                        res.optString("story_time")
+                    }.ifBlank { state.storyTime },
+                    lifeStartDate = res.optString("life_start_date").ifBlank { state.lifeStartDate },
                 )
             } catch (_: Exception) {
             }
@@ -529,7 +538,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val minutes = ev.optInt("minutes", -1)
                 val syncAt = ev.optLong("sync_at", 0L)
                 state = state.copy(
-                    storyTime = t.ifBlank { state.storyTime },
+                    storyTime = ev.optString("wall_time").ifBlank { t }.ifBlank { state.storyTime },
+                    lifeStartDate = ev.optString("life_start_date").ifBlank { state.lifeStartDate },
                     storyMinutes = if (minutes >= 0) minutes else state.storyMinutes,
                     clockAt = if (syncAt > 0) syncAt * 1000 else System.currentTimeMillis(),
                 )
@@ -634,7 +644,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val at = if (state.clockAt > 0) state.clockAt else System.currentTimeMillis()
         val extra = ((System.currentTimeMillis() - at) / 60000L).toInt()
         if (extra <= 0) return
-        state = state.copy(storyTime = Model.formatStoryMinutes(state.storyMinutes + extra))
+        val text = if (state.lifeStartDate.isNotBlank()) {
+            Model.formatWallMinutes(state.lifeStartDate, state.storyMinutes + extra)
+        } else {
+            Model.formatStoryMinutes(state.storyMinutes + extra)
+        }
+        state = state.copy(storyTime = text)
     }
 
     private fun appendEntry(phone: Boolean, entry: Entry) {
@@ -756,7 +771,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         clockAt = res.optLong("sync_at", 0L).let {
                             if (it > 0) it * 1000 else state.clockAt
                         },
-                        storyTime = res.optString("story_time").ifBlank { state.storyTime },
+                        storyTime = res.optString("wall_time").ifBlank {
+                            res.optString("story_time").ifBlank { state.storyTime }
+                        },
+                        lifeStartDate = res.optString("life_start_date").ifBlank { state.lifeStartDate },
                     )
                     if (state.phoneOpen) markPhoneReadQuietly()
                     return@launch
@@ -790,7 +808,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val time = res.optString("story_time")
                 val minutes = res.optInt("story_minutes", -1)
                 state = state.copy(
-                    storyTime = time.ifBlank { state.storyTime },
+                    storyTime = res.optString("wall_time").ifBlank { time }.ifBlank { state.storyTime },
+                    lifeStartDate = res.optString("life_start_date").ifBlank { state.lifeStartDate },
                     storyMinutes = if (minutes >= 0) minutes else state.storyMinutes,
                     clockAt = res.optLong("sync_at", 0L).let {
                         if (it > 0) it * 1000 else System.currentTimeMillis()

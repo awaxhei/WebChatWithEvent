@@ -364,6 +364,9 @@ def _build_prompt(db, conv_id, now_minutes, context_brief, yuxia_loc,
                                       actual_location=yuxia_loc)
         if sched:
             parts.append(sched)
+        plan = schedule_mod.day_plan(db, conv_id, now_minutes, "yuxia", limit=2)
+        if plan:
+            parts.append(plan)
     except Exception:
         pass
     try:

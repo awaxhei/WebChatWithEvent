@@ -17,6 +17,7 @@ import json
 import re
 import threading
 
+import core.clock as clock
 from config import SCHEDULE_MAX_TOKENS, SCHEDULE_PROMPT
 
 # 兜底模板：模型还没生成、或生成失败时用
@@ -309,6 +310,40 @@ def describe(db, conv_id, minutes, who="yuxia", deepseek=None, api_key=None,
         line += (f"（这是今天的原安排；你此刻其实在{actual_location}，"
                  "以眼前实际为准，可能是陪青梅、提前回来或翘了）")
     return line
+
+
+def day_plan(db, conv_id, minutes, who="yuxia", limit=2, deepseek=None, api_key=None):
+    """给提示词的一小段「今天接下来」：她后面一两档原本要做什么。
+
+    以前主提示只念「此刻的日程」，她不知道接下来还有课/约/要赶的报告，
+    也就不会说「我等下得去图书馆」「晚上还要写作业」——像没有自己的明天。
+    当前这一档由 describe() 负责，这里只列之后的安排。
+    """
+    blocks = blocks_for(db, conv_id, minutes, who, deepseek, api_key)
+    if not blocks:
+        return ""
+    m = int(minutes) % (24 * 60)
+    base = int(minutes) - m
+    pending = []
+    for b in blocks:
+        try:
+            s, e = int(b["start"]), int(b["end"])
+        except Exception:
+            continue
+        if e <= m or s <= m < e:      # 已经过去 / 就是现在这一档：不重复
+            continue
+        pending.append((base + s, base + e, b))
+    if not pending:
+        return ""
+    lines = ["【今天接下来】（原本的安排；不合适的话她也可以自己改主意）"]
+    for s, e, b in pending[:max(1, int(limit))]:
+        act = (b.get("activity") or "").strip()
+        loc = (b.get("location") or "").strip()
+        if not act and not loc:
+            continue
+        lines.append(f"- {clock.format_time(s)[-5:]}–{clock.format_time(e)[-5:]}："
+                     f"{act}" + (f"（{loc}）" if loc else ""))
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def player_may_enter(db, conv_id, location, minutes, deepseek=None, api_key=None):

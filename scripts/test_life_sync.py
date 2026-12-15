@@ -26,6 +26,7 @@ database.DB_PATH = os.path.join(tmp, "chat.db")
 
 from app import app, db as app_db            # noqa: E402
 from core.auth import generate_token         # noqa: E402
+import core.clock as clock                   # noqa: E402
 import core.locations as locations           # noqa: E402
 import routes.chat_routes as chat_mod        # noqa: E402
 import services.event_engine as events       # noqa: E402
@@ -136,6 +137,26 @@ def main():
     check("第 6 天按目标日的星期（2026-12-19 周六）",
           "2026-12-19" in dllm.last and "周六" in dllm.last, dllm.last[:80])
 
+    # ── 1b) 真实日期与「今天接下来」：界面不再只显示「第N天」
+    check("真实日期格式（2026-12-15 是周二）",
+          clock.format_wall_time(9 * 60 + 5, "2026-12-15") == "12月15日 周二 09:05",
+          clock.format_wall_time(9 * 60 + 5, "2026-12-15"))
+    decorated = clock.decorate_events(
+        [{"title": "a", "story_time": "第一天 07:12"},
+         {"title": "b", "story_time": "第二天 23:05"}], "2026-12-15")
+    check("事件补上真实日期分组标签",
+          decorated[0].get("day_label") == "12月15日 周二"
+          and decorated[1].get("day_label") == "12月16日 周三",
+          str([(e.get("day_label"), e.get("wall_time")) for e in decorated]))
+    check("没有起始日时安全退回空标签",
+          clock.decorate_events([{"story_time": "第一天 07:12"}], "")[0].get("day_label") is None)
+
+    conv_plan = new_conv(user)
+    plan_txt = schedule.day_plan(app_db, conv_plan, 540, "yuxia", limit=2)
+    check("今天接下来只列后面的安排（不重复当前这一档）",
+          "食堂" in plan_txt and "在上课" not in plan_txt and "窝在公寓" in plan_txt,
+          plan_txt)
+
     # ── 2) 没有缓存日程时不搬人（兜底只当提示词背景）
     conv_none = app_db.create_conversation(user)
     locations.ensure_defaults(app_db, conv_none)
@@ -201,6 +222,9 @@ def main():
               scene.get("location") == "大学教室", str(scene.get("location")))
         check("场景接口带生活起始日", bool(scene.get("life_start_date")),
               str(scene.get("life_start_date")))
+        check("场景接口给出真实时间（12月15日 周二 09:00）",
+              scene.get("wall_time") == clock.format_wall_time(540, today),
+              str(scene.get("wall_time")))
 
         # ── 7) /api/idle 心跳：跨时段会报一次 move（前端会更新场景）
         conv_i = new_conv(user, yuxia="公寓客厅", player="厨房")
@@ -231,6 +255,13 @@ def main():
               "【你此刻在哪】大学教室" in stub2.system_prompt, stub2.system_prompt[:400])
         check("提示词里的青梅仍在厨房",
               "【青梅此刻在哪】厨房" in stub2.system_prompt, stub2.system_prompt[:400])
+        check("提示词里有她今天接下来的安排",
+              "【今天接下来】" in stub2.system_prompt and "食堂" in stub2.system_prompt,
+              stub2.system_prompt[-600:])
+        st_ev = next((e for e in evs if e.get("type") == "story_time"), {})
+        check("聊天流里的时钟带真实时间",
+              bool(st_ev.get("wall_time")) and st_ev.get("wall_time", "").endswith("09:00"),
+              str(st_ev))
         check("她的位置确实变了", app_db.get_current_location(conv_c) == "大学教室")
     finally:
         chat_mod.deepseek = real_llm
@@ -275,6 +306,26 @@ def main():
     check("重新开始生活从今天算起",
           fresh_id and app_db.get_life_start_date(fresh_id) == today,
           app_db.get_life_start_date(fresh_id) if fresh_id else "")
+
+    # ── 9b) /api/events 与 /api/history：真实日期标签 + wall_time
+    conv_date = new_conv(user)
+    app_db.set_life_start_date(conv_date, "2026-12-15")
+    app_db.add_event(conv_date, "random", "窗外下雨了", "雨点打在窗上", "active",
+                     story_time="第一天 08:00", tier="low")
+    ev_res = c.get(f"/api/events/{conv_date}").get_json() or {}
+    ev0 = (ev_res.get("events") or [{}])[0]
+    check("/api/events 事件带真实日期标签",
+          ev0.get("day_label") == "12月15日 周二", str(ev0))
+    check("/api/events 回传真实时间与起始日",
+          ev_res.get("life_start_date") == "2026-12-15"
+          and ev_res.get("wall_time") == clock.format_wall_time(540, "2026-12-15"),
+          f"{ev_res.get('life_start_date')} / {ev_res.get('wall_time')}")
+    hi_res = c.get(f"/api/history/{conv_date}").get_json() or {}
+    check("/api/history 同样带真实日期与起始日",
+          (hi_res.get("events") or [{}])[0].get("day_label") == "12月15日 周二"
+          and hi_res.get("life_start_date") == "2026-12-15"
+          and bool(hi_res.get("wall_time")),
+          str({k: hi_res.get(k) for k in ("life_start_date", "wall_time")}))
 
     # ── 10) 没有后果的 medium/high 随机事件被降级成 low
     conv_r = new_conv(user, yuxia="便利店", player="便利店")

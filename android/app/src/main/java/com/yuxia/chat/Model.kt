@@ -2,6 +2,7 @@ package com.yuxia.chat
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
 
 data class ConvBrief(val id: String, val title: String, val updatedAt: String)
 
@@ -21,10 +22,14 @@ data class EventItem(
     val desc: String,
     val status: String,
     val storyTime: String,
+    /** 服务端补的真实日期标签，例如「12月15日 周二」；老数据为空 */
+    val dayLabel: String = "",
 ) {
-    /** "第一天 07:03" → "第一天"，用来按天分组 */
+    /** 优先按真实日期分组；没有就退回 "第一天 07:03" → "第一天" */
     val day: String
-        get() = Regex("第[^\\s]+天").find(storyTime)?.value ?: "未分组"
+        get() = dayLabel.ifBlank {
+            Regex("第[^\\s]+天").find(storyTime)?.value ?: "未分组"
+        }
 
     /** "第一天 07:03" → "07:03" */
     val clock: String
@@ -191,6 +196,19 @@ object Model {
         return "第${cnNumber(m / 1440 + 1)}天 " + String.format("%02d:%02d", h, mm)
     }
 
+    /** 界面用的真实时间：生活起始日 + 故事分钟 →「12月15日 周二 16:53」 */
+    fun formatWallMinutes(startDate: String, minutes: Int): String {
+        val raw = startDate.trim().take(10)
+        val base = runCatching { LocalDate.parse(raw) }.getOrNull()
+            ?: return formatStoryMinutes(minutes)
+        val m = minutes.coerceAtLeast(0)
+        val d = base.plusDays((m / 1440).toLong())
+        val week = "一二三四五六日"[d.dayOfWeek.value - 1]
+        val h = (m % 1440) / 60
+        val mm = m % 60
+        return "${d.monthValue}月${d.dayOfMonth}日 周$week " + String.format("%02d:%02d", h, mm)
+    }
+
     /** 按括号配对，从流式文本里取出已经完整的 JSON 对象 */
     fun extractJsonObjects(text: String): List<String> {
         val out = ArrayList<String>()
@@ -311,6 +329,7 @@ object Model {
                     desc = e.optString("description"),
                     status = e.optString("status").ifBlank { "active" },
                     storyTime = e.optString("story_time"),
+                    dayLabel = e.optString("day_label"),
                 )
             )
         }

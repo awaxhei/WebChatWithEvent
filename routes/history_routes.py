@@ -36,6 +36,11 @@ def get_conversation(conv_id):
     # v19：近况面板只展示真实发生过的生活事件；旧的故事解读事件不再出现在这里
     events = db.get_life_events(conv_id, limit=50)
     now = init_clock(db, conv_id)
+    try:
+        life_start = db.get_life_start_date(conv_id)
+    except Exception:
+        life_start = ""
+    events = clock.decorate_events(events, life_start)
     location = locations.get_current(db, conv_id)
     player_location = db.get_player_location(conv_id)
 
@@ -51,6 +56,8 @@ def get_conversation(conv_id):
         "events": events,
         "life_notes": life.notes_payload(db, conv_id),
         "story_time": clock.format_time(now),
+        "wall_time": clock.format_wall_time(now, life_start),
+        "life_start_date": life_start,
         "story_minutes": now,
         "sync_at": time.time(),
         "story_summary": events[-1]["description"] if events else "",

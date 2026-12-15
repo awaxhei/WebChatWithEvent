@@ -180,6 +180,19 @@ function formatStoryMinutes(minutes) {
     const mm = m % 60;
     return `第${cnNumber(Math.floor(m / 1440) + 1)}天 ${String(h).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
+// 界面用的真实时间：生活起始日 + 故事分钟 →「12月15日 周二 16:53」
+function formatWallClock(minutes, startDate) {
+    const m = Math.max(0, Math.floor(minutes));
+    const raw = String(startDate || '').slice(0, 10);
+    const parts = raw.split('-').map(Number);
+    if (parts.length < 3 || parts.some(Number.isNaN)) return formatStoryMinutes(m);
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    d.setDate(d.getDate() + Math.floor(m / 1440));
+    const week = '日一二三四五六'[d.getDay()];
+    const h = Math.floor((m % 1440) / 60);
+    const mm = m % 60;
+    return `${d.getMonth() + 1}月${d.getDate()}日 周${week} ${String(h).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
 
 // 表情包图片消息：{"表情包": 路径, "url": 地址, "desc": 说明}
 // 注意她自己的 JSON 里也有「表情包」字段（存的是情绪词），所以必须靠 url 区分。
@@ -228,6 +241,8 @@ class ChatManager {
         this.moodFace = '(ᗜ ‸ ᗜ)';   // 她的头像（随心情变）
         this.moveTogether = false;
         this.storyMinutes = 0;
+        this.lifeStartDate = '';   // 这段生活的真实起始日（显示真实日期用）
+        this.storyTime = '';
         this._clockAt = 0;
         this.messagesContainer = document.getElementById('chatMessages');
         this.inputEl = document.getElementById('messageInput');
@@ -340,14 +355,23 @@ class ChatManager {
     _enableInput() { this.inputEl.disabled = false; this.btnSend.disabled = false; if (this.btnPushMode) this.btnPushMode.disabled = false; this.inputEl.focus(); }
 
     // ── 场景 ──
+    _updateHeadClock(text) {
+        const el = document.getElementById('charClock');
+        if (el) el.textContent = text || '';
+    }
     _applyStoryTime(data) {
         if (!data) return;
+        if (data.life_start_date) this.lifeStartDate = data.life_start_date;
         if (typeof data.minutes === 'number') {
             this.storyMinutes = data.minutes;
             this._clockAt = data.sync_at ? data.sync_at * 1000 : Date.now();
         }
-        const text = data.content || (this.storyMinutes ? formatStoryMinutes(this.storyMinutes) : '');
+        // 优先用真实日期；没有起始日（老数据/极端情况）才退回「第N天」
+        const text = data.wall_time
+            || (this.storyMinutes ? formatWallClock(this.storyMinutes, this.lifeStartDate) : '')
+            || data.content || '';
         if (text) this.storyTime = text;
+        this._updateHeadClock(text);
         if (text && window.emotionAssistant && window.emotionAssistant.eventPanel) {
             window.emotionAssistant.eventPanel.updateStoryTime(text);
         }
@@ -364,6 +388,7 @@ class ChatManager {
     applyScene(scene) {
         if (!scene) return;
         this.coLocated = !!scene.co_located;
+        if (scene.life_start_date) this.lifeStartDate = scene.life_start_date;
         if (typeof scene.story_minutes === 'number') {
             this.storyMinutes = scene.story_minutes;
             this._clockAt = scene.sync_at ? scene.sync_at * 1000 : Date.now();
@@ -416,8 +441,16 @@ class ChatManager {
                 '<li class="new-loc"><input id="newLocationInput" placeholder="去没去过的地方…" ' +
                 'maxlength="20" autocomplete="off"></li>';
         }
-        if (scene.story_time && window.emotionAssistant && window.emotionAssistant.eventPanel) {
-            window.emotionAssistant.eventPanel.updateStoryTime(scene.story_time);
+        if (scene.wall_time || scene.story_time) {
+            const label = scene.wall_time
+                || (typeof scene.story_minutes === 'number'
+                    ? formatWallClock(scene.story_minutes, this.lifeStartDate)
+                    : scene.story_time);
+            this.storyTime = label;
+            this._updateHeadClock(label);
+            if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
+                window.emotionAssistant.eventPanel.updateStoryTime(label);
+            }
         }
         this._updatePlaceholder();
 
@@ -999,6 +1032,11 @@ class ChatManager {
         try {
             const res = await authFetch(`/api/history/${convId}`);
             const data = await res.json();
+            if (data.life_start_date) this.lifeStartDate = data.life_start_date;
+            if (data.wall_time) {
+                this.storyTime = data.wall_time;
+                this._updateHeadClock(data.wall_time);
+            }
             const msgs = (data.messages || []).filter(m => (m.channel || 'chat') !== 'phone');
             const chatOnly = msgs.filter(m => (m.channel || 'chat') !== 'state');
             if (chatOnly.length > 0) {
@@ -1033,13 +1071,17 @@ class ChatManager {
                     player_location: data.player_location,
                     co_located: data.co_located,
                     story_time: data.story_time,
+                    wall_time: data.wall_time,
+                    life_start_date: data.life_start_date,
+                    story_minutes: data.story_minutes,
+                    sync_at: data.sync_at,
                 });
             }
             this.loadScene();
             // 近况面板：她记着的事 + 真实发生过的近况；旧会话不再自动调 /api/events/init
             if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
                 window.emotionAssistant.eventPanel.applyData({
-                    story_time: data.story_time,
+                    story_time: data.wall_time || data.story_time,
                     events: data.events || [],
                     life_notes: data.life_notes || null,
                 });
@@ -1089,13 +1131,18 @@ class ChatManager {
         if (this.currentConvId) this._lifeSource = this.currentConvId;
         this.currentConvId = '';
         this._rememberConv('');
+        this.storyMinutes = 0; this._clockAt = 0; this.lifeStartDate = '';
         this.messagesContainer.innerHTML = '';
         this.coLocated = true;
         this._setPaused(false);
+        this._updateHeadClock('');
         if (this.sceneCard) this.sceneCard.style.display = 'none';
         if (window.phonePanel) window.phonePanel.setMessages([], 0);
         this._showWelcome();
-        if (window.emotionAssistant && window.emotionAssistant.eventPanel) window.emotionAssistant.eventPanel.clear();
+        if (window.emotionAssistant && window.emotionAssistant.eventPanel) {
+            window.emotionAssistant.eventPanel.clear();
+            window.emotionAssistant.eventPanel.updateStoryTime('今天');
+        }
         this.inputEl.focus();
     }
 
@@ -1440,7 +1487,8 @@ class EventPanel {
     }
     init(cfg) {
         this.cfg = cfg || {};
-        this.updateStoryTime(this.cfg.default_story_time || '第一天早晨');
+        // 不再用「第一天」当占位：真实日期由 scene/history 的 wall_time 填
+        this.updateStoryTime('');
         this.showEmpty();
     }
     updateStoryTime(t) { if (this.storyTimeEl && t) this.storyTimeEl.textContent = t; }
@@ -1454,7 +1502,9 @@ class EventPanel {
     /** 近况数据可能来自 /api/history、/api/events 或 SSE */
     applyData(data) {
         if (!data) return;
-        if (data.story_time) this.updateStoryTime(data.story_time);
+        if (data.wall_time || data.story_time) {
+            this.updateStoryTime(data.wall_time || data.story_time);
+        }
         if (Object.prototype.hasOwnProperty.call(data, 'life_notes')) {
             this.renderLifeNotes(data.life_notes);
         }
@@ -1543,7 +1593,8 @@ class EventPanel {
         const dayRe = /(第[^\s]+天)/;
         events.forEach(ev => {
             const m = ev.story_time ? ev.story_time.match(dayRe) : null;
-            const day = m ? m[1] : '早些时候';
+            // 服务端给了真实日期标签就按「12月15日 周二」分组；老数据退回「第N天」
+            const day = ev.day_label || (m ? m[1] : '早些时候');
             if (!groups[day]) groups[day] = [];
             groups[day].push(ev);
         });
@@ -2069,8 +2120,11 @@ class EmotionAssistant {
             const at = cm._clockAt || Date.now();
             const extra = Math.floor((Date.now() - at) / 60000);
             if (extra <= 0) return;
-            const text = formatStoryMinutes(cm.storyMinutes + extra);
+            const text = cm.lifeStartDate
+                ? formatWallClock(cm.storyMinutes + extra, cm.lifeStartDate)
+                : formatStoryMinutes(cm.storyMinutes + extra);
             if (this.eventPanel) this.eventPanel.updateStoryTime(text);
+            cm._updateHeadClock(text);
         }, 15000);
     }
     _startIdlePolling() {
@@ -2100,10 +2154,14 @@ class EmotionAssistant {
             const data = await res.json();
             if (!data.acted) {
                 if (data.unread) this.phonePanel.setUnread(data.unread);
+                if (data.life_start_date) cm.lifeStartDate = data.life_start_date;
                 if (typeof data.story_minutes === 'number') {
                     cm.storyMinutes = data.story_minutes;
                     cm._clockAt = data.sync_at ? data.sync_at * 1000 : Date.now();
-                    if (this.eventPanel) this.eventPanel.updateStoryTime(formatStoryMinutes(data.story_minutes));
+                    const label = data.wall_time
+                        || formatWallClock(data.story_minutes, cm.lifeStartDate);
+                    if (this.eventPanel) this.eventPanel.updateStoryTime(label);
+                    cm._updateHeadClock(label);
                 }
                 return;
             }
@@ -2125,12 +2183,18 @@ class EmotionAssistant {
             } else {
                 cm._addBubble('assistant', data.text);
             }
-            if (data.story_time && this.eventPanel) {
-                this.eventPanel.updateStoryTime(data.story_time);
+            if (data.story_time || data.wall_time) {
+                if (data.life_start_date) cm.lifeStartDate = data.life_start_date;
                 if (typeof data.story_minutes === 'number') {
                     cm.storyMinutes = data.story_minutes;
                     cm._clockAt = data.sync_at ? data.sync_at * 1000 : Date.now();
                 }
+                const label = data.wall_time
+                    || (typeof data.story_minutes === 'number'
+                        ? formatWallClock(data.story_minutes, cm.lifeStartDate)
+                        : data.story_time);
+                if (this.eventPanel) this.eventPanel.updateStoryTime(label);
+                cm._updateHeadClock(label);
             }
         } catch (e) {}
     }
@@ -2145,7 +2209,7 @@ class EmotionAssistant {
                 this._startIdlePolling();   // 用服务端下发的间隔重启轮询
             }
         } catch (e) {
-            this.eventPanel.init({ default_story_time: '第一天' });
+            this.eventPanel.init({ default_story_time: '' });
         }
     }
     onConvIdChange(convId) {
