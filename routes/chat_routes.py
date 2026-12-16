@@ -31,7 +31,7 @@ from core.database import ChatDB
 from core.deepseek_client import DeepSeekClient
 from services import (
     autonomy, checkpoint, entities, intimacy, life, life_tick, npc, offline,
-    schedule, time_keeper, world_context, state_engine,
+    schedule, time_keeper, world_context, world_recorder, state_engine,
 )
 from services.event_engine import _run_random_event, should_run_random_event
 from config import (
@@ -115,11 +115,13 @@ _SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?])")
 # 一轮里最多几条动作旁白
 MAX_ACTIONS_PER_REPLY = 2
 
-# 动作可以为「对谁」：只有涉及另一个人的动作才需要标对象。
-# 异地时她标了青梅的动作不成立（碰不到），由她自己声明的对象来判断；
-# 不再用「抱、摸、递、靠……」这种词表去猜——词表既挡不全，也会误伤
+# 动作的对象：v8.5 起主对话不再要求她填 `对谁`，由世界记录员从这一轮里判断；
+# 她也可能按旧习惯自己写 `对谁`，两种都认。异地时碰到青梅的动作不成立——
+# 不用「抱、摸、递、靠……」这种词表去猜，词表既挡不全，也会误伤
 # 「靠着窗台」「摸口袋」这些她一个人做得出来的事。
 _ACTION_TARGETS = {"青梅", "你", "对方", "她"}
+
+_OBSERVER_FIELDS = ("接触", "对谁", "道具", "物件", "人物", "说话人", "状态")
 
 
 def _bubble_parts(text, limit=24, max_parts=5):
@@ -797,8 +799,7 @@ def chat():
         "你们此刻不在一起，只能用「消息」联系，不要输出对白。"
         f"**你们不在一起，看不见对方**：`动作` 只写她一个人在{yuxia_loc}做得出来的事——"
         "走动、坐下、拿起东西、看手机、收拾、换衣服；动作的宾语只能是她自己、或她身边的东西。"
-        "想对青梅做什么，写进 `消息` 里说（「想抱你」「等你回来」），不要写成动作；"
-        "涉及青梅的动作要标 `对谁`: \"青梅\"，系统会知道那一下此刻发生不了。"
+        "想对青梅做什么，写进 `消息` 里说（「想抱你」「等你回来」），不要写成动作。"
         "她发来括号里的动作（「（抱住她）」）只是她打的一行字，当成一句文字回。"
         "她在这边自己做的事可以写进 `动作`，系统会当旁白记下来。"
     )
@@ -924,11 +925,16 @@ def chat():
         _mark("AI A 输出完成")
         # 注意要用「全部消息数」：get_message_count 只数玩家消息，不会变
         wrote_before = db.get_total_message_count(conv_id)
+        # v8.5：她只负责说话/做事/表情/心情；这一轮世界里的变化（东西、人、
+        # 说话人、接触程度、状态）由记录员读出来，再合进落库。
+        world_fields = _observe_world(conv_id, full, yuxia_loc, co_located,
+                                      now_minutes, api_key)
         # 传「是否同处一地」：异地时动作照收（她在自己那边做事），但不允许写身体接触
         reply = _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel,
                                allow_actions=co_located,
                                max_actions=4 if heat >= 2 else (3 if heat == 1 else 2),
-                               action_limit=32 if heat >= 2 else 24, heat=heat)
+                               action_limit=32 if heat >= 2 else 24, heat=heat,
+                               sidecar=world_fields)
         actions = reply["actions"]
         contact_declared = bool(reply.get("contact_declared"))
         if db.get_total_message_count(conv_id) == wrote_before:
@@ -944,17 +950,21 @@ def chat():
                                          api_key_override=api_key), rewrite):
                 retry_full += chunk
                 yield _sse({"type": "chunk", "content": chunk})
+            retry_world = _observe_world(conv_id, retry_full, yuxia_loc, co_located,
+                                         now_minutes, api_key)
             retry = _persist_reply(conv_id, retry_full, can_speak, yuxia_loc,
                                    now_minutes, channel, allow_actions=co_located,
                                    max_actions=4 if heat >= 2 else (3 if heat == 1 else 2),
-                                   action_limit=32 if heat >= 2 else 24, heat=heat)
+                                   action_limit=32 if heat >= 2 else 24, heat=heat,
+                                   sidecar=retry_world)
             actions = retry["actions"] or actions
             if retry.get("contact_declared"):
                 contact_declared = True
             if retry.get("phone"):
                 reply["phone"] = retry["phone"]
-        # v8.3：接触不再要求她每轮自报。她没写时，用一次很小的判定看这一轮
-        # 到底贴到什么程度（不扫关键词，也不让她填表）；结果供随机事件门控与下一轮用。
+        # v8.3：接触不再要求她每轮自报；v8.5 起通常由记录员给出，记录员没给/坏了
+        # 时才用一次很小的判定兜底（不扫关键词，也不让她填表）。
+        # 结果供随机事件门控与下一轮用。
         if co_located and not contact_declared:
             try:
                 intimacy.classify(db, conv_id, deepseek, api_key, now_minutes)
@@ -1036,14 +1046,79 @@ def _recent_spoken(db, conv_id, limit=4):
     return out[-limit:]
 
 
+def _observe_world(conv_id, raw_reply, yuxia_loc, co_located, now_minutes, api_key):
+    """v8.5：让记录员看这一轮新发生的事；任何失败都返回 {}，不拦主回复。"""
+    raw = (raw_reply or "").strip()
+    if not raw or raw.startswith(("[生成失败", "API 错误", "错误:")):
+        return {}
+    try:
+        return world_recorder.observe(db, conv_id, deepseek, raw, yuxia_loc,
+                                      co_located, now_minutes, api_key=api_key)
+    except Exception as e:
+        print(f"[世界记录] 跳过: {e}")
+        return {}
+
+
+def _merge_sidecar(objects, sidecar):
+    """把记录员读到的世界变化合进这一轮的 JSON 对象。
+
+    - 她自己已经写了的字段（旧格式/显式声明）优先，记录员不覆盖；
+    - `说话人` 贴到这一轮没有标明说话人的手机消息上；
+    - `对谁` 贴到没有标明对象的动作上（异地时这些动作会被丢掉）；
+    - 其余（道具/物件/人物/接触/状态）作为最后一条只带字段的对象交给落库逻辑。
+    """
+    if not sidecar:
+        return objects
+    objects = list(objects or [])
+    declared = set()
+    for obj in objects:
+        if not isinstance(obj, dict):
+            continue
+        for key in _OBSERVER_FIELDS:
+            if obj.get(key) not in (None, "", []):
+                declared.add(key)
+    fields = {k: sidecar.get(k) for k in _OBSERVER_FIELDS
+              if k not in declared and sidecar.get(k) not in (None, "", [])}
+    if not fields:
+        return objects
+    if fields.get("说话人"):
+        for obj in objects:
+            if isinstance(obj, dict) and obj.get("消息") and not obj.get("说话人"):
+                obj["说话人"] = fields["说话人"]
+    if fields.get("对谁"):
+        for obj in objects:
+            if isinstance(obj, dict) and obj.get("动作") and not obj.get("对谁"):
+                obj["对谁"] = fields["对谁"]
+    extra = {k: fields[k] for k in ("道具", "物件", "人物", "接触", "状态")
+             if k in fields}
+    if extra:
+        objects.append(extra)
+    return objects
+
+
+def _apply_meta(conv_id, obj, yuxia_loc, allow_actions, heat, now_minutes, out):
+    """落地一条对象里的实体 / 接触 / 状态声明；返回实体处理结果（含 speaker）。"""
+    meta = entities.apply_reply(db, conv_id, obj, yuxia_loc,
+                                allow_people=heat < 2)
+    # 接触声明（旧格式/记录员读到的）：随机事件门控读它。
+    # 异地时只能是 0，不认「隔着手机亲密」这种声明。
+    if allow_actions and obj.get("接触") is not None:
+        if intimacy.record(db, conv_id, obj.get("接触"), now_minutes) is not None:
+            out["contact_declared"] = True
+    state_engine.apply_reply(db, conv_id, obj)
+    return meta
+
+
 def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHAT_CHANNEL,
                    allow_actions=True, max_actions=MAX_ACTIONS_PER_REPLY,
-                   action_limit=24, heat=0):
+                   action_limit=24, heat=0, sidecar=None):
     """把模型输出拆成 对白/表情包（当面）与 消息（手机）分别落库
 
     `max_actions` / `action_limit`：贴在一起的时候放宽——她的反应本来就该多几条，
     不会被「一轮最多两条动作」的常规上限砍掉。
     `heat >= 2` 时不接受新的真人进了房间（电话联系人除外）。
+    `sidecar`：世界记录员读到的 `接触`/`道具`/`物件`/`人物`/`说话人`/`对谁`/`状态`；
+    她显式写了的字段优先，记录员只补缺。
     返回 {"actions": [...], "phone": [...], "contact_declared": bool}：
     调用方可以把这一轮的动作和「不是她发的」手机消息立刻推给前端。
     """
@@ -1078,21 +1153,23 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
                                story_minutes=now_minutes)
                 out["phone"].append({"speaker": "", "text": part})
         db.set_last_yuxia_at(conv_id, time.time(), fallback_channel)
+        # 纯文本回复没有 JSON 可挂：记录员读到的实体/接触/状态仍然要落地
+        if sidecar:
+            meta_obj = {k: sidecar.get(k) for k in ("道具", "物件", "人物", "接触", "状态")
+                        if sidecar.get(k) not in (None, "", [])}
+            if meta_obj:
+                _apply_meta(conv_id, meta_obj, yuxia_loc, allow_actions, heat,
+                            now_minutes, out)
         return out
 
+    objects = _merge_sidecar(objects, sidecar)
     speech, stickers_used, phone_msgs, actions = [], [], [], []
     mood = ""
     for obj in objects:
         # 这一条里声明的物件 / 人物先落地：下文提到它们时就是同一件东西、同一个人
-        meta = entities.apply_reply(db, conv_id, obj, yuxia_loc,
-                                    allow_people=heat < 2)
+        meta = _apply_meta(conv_id, obj, yuxia_loc, allow_actions, heat,
+                           now_minutes, out)
         speaker = meta.get("speaker") or ""
-        # 她自己声明的身体接触程度（旧格式/偶尔仍会写）：随机事件门控读它。
-        # v8.3 起不再要求每轮自报；没写时由小判定在回复后补一次。
-        # 异地时只能是 0，不认「隔着手机亲密」这种声明。
-        if allow_actions and obj.get("接触") is not None:
-            if intimacy.record(db, conv_id, obj.get("接触"), now_minutes) is not None:
-                out["contact_declared"] = True
         if obj.get("对白"):
             # 她的多个短句要分开一条条发：按句号切成几个气泡，太长的再按逗号拆。
             # 异地时先收着，下面统一转成手机消息发出去（以前这里带着 can_speak 判断，
@@ -1101,7 +1178,8 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
         if obj.get("动作") and len(actions) < max_actions:
             # 她可以用动作代替说话：动作走旁白通道，不进对话框。
             # 一轮最多两条：动作堆多了会盖过对白。
-            # 异地时：只有她自己标明「对谁=青梅」的动作不成立（这一刻碰不到对方），
+            # 异地时：标明「对谁=青梅」的动作不成立（这一刻碰不到对方）——
+            # 这个标记可能来自她自己的旧格式声明，也可能来自世界记录员的判断；
             # 其余动作照收——她在自己那边做事，不需要用词表拦。
             # 注意同一条 JSON 里可能还有消息，不能因为丢掉动作就整条跳过。
             target = str(obj.get("对谁") or "").strip()
@@ -1117,11 +1195,13 @@ def _persist_reply(conv_id, full, can_speak, yuxia_loc, now_minutes, channel=CHA
         if obj.get("表情包"):
             stickers_used.append(str(obj["表情包"]).strip())
         if obj.get("消息"):
+            raw_msg = str(obj["消息"])
             if speaker:
                 entities.ensure_speaker(db, conv_id, speaker, location=yuxia_loc)
-            for part in _bubble_parts(_strip_speaker(str(obj["消息"])), limit=40):
+                # 她按人设写成「妈妈：到楼下了」；说话人已经单独登记，正文里就不带前缀
+                raw_msg = re.sub(rf"^\s*{re.escape(speaker)}\s*[:：]\s*", "", raw_msg)
+            for part in _bubble_parts(_strip_speaker(raw_msg), limit=40):
                 phone_msgs.append((part, speaker))
-        state_engine.apply_reply(db, conv_id, obj)
         if not mood and obj.get("心情"):
             mood = str(obj.get("心情")).strip()[:8]
 
