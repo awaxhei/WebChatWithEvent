@@ -59,6 +59,12 @@ def start(root, port=54123, prompt_text="", memes_text=""):
     import app as webapp                     # 必须在环境变量就绪后导入
     token = _local_token(webapp.db)
     _serve_once(webapp.app, root, int(port))
+    # v9.0：App 退到后台/没人轮询时，内嵌服务端继续替她过日子
+    try:
+        from services import server_tick
+        server_tick.start(webapp.app, webapp.db, webapp.deepseek)
+    except Exception as e:
+        print(f"[mobile] 后台 tick 启动失败: {e}")
     return token
 
 

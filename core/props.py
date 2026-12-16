@@ -27,11 +27,23 @@ def remember(db, conv_id, location, items):
         if not isinstance(item, dict):
             continue
         name = _clean(item.get("名字") or item.get("name"), MAX_NAME)
-        state = _clean(item.get("状态") or item.get("state"), MAX_STATE)
         if not name:
             continue
+        if item.get("消失") or item.get("离开") or item.get("gone"):
+            try:
+                db.delete_prop(conv_id, location, name)
+            except Exception:
+                pass
+            continue
+        state = _clean(item.get("状态") or item.get("state"), MAX_STATE)
+        # 后果：字段不出现 = 保留旧后果；空串 = 已处理完；文字 = 新的待处理后果
+        has_cq = any(k in item for k in ("后果", "consequence"))
+        cq = _clean(item.get("后果") if "后果" in item else item.get("consequence"), 60)
         try:
-            db.set_prop(conv_id, location, name, state)
+            if has_cq:
+                db.set_prop(conv_id, location, name, state, consequence=cq)
+            else:
+                db.set_prop(conv_id, location, name, state)
             saved.append(name)
         except Exception:
             continue
@@ -59,8 +71,13 @@ def block(db, conv_id, location, limit=MAX_PROPS):
     parts = []
     for it in items:
         state = (it.get("state") or "").strip()
-        parts.append(f"{it['name']}（{state}）" if state else it["name"])
-    return "【此地的这些东西】（可以拿、可以动，动完就变成新的状态）\n- " + "\n- ".join(parts)
+        consequence = (it.get("consequence") or "").strip()
+        desc = state
+        if consequence:
+            desc = (desc + "；" if desc else "") + f"后果：{consequence}"
+        parts.append(f"{it['name']}（{desc}）" if desc else it["name"])
+    return ("【此地的这些东西】（可以拿、可以动，动完就变成新的状态；"
+            "写着「后果」的是还没处理完的事，处理完记得说明）\n- " + "\n- ".join(parts))
 
 
 def names(db, conv_id, location):

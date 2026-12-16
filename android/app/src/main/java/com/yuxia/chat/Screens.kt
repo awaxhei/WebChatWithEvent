@@ -102,6 +102,7 @@ fun AppRoot(vm: ChatViewModel) {
             onAbout = { showAbout = true },
             onDelete = vm::deleteConversation,
             onDeleteMany = vm::deleteConversations,
+            onMerge = vm::mergeConversations,
         )
         Screen.Chat -> ChatScreen(vm)
     }
@@ -337,9 +338,11 @@ fun ConversationsScreen(
     onAbout: () -> Unit,
     onDelete: (String) -> Unit,
     onDeleteMany: (List<String>) -> Unit,
+    onMerge: () -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<ConvBrief?>(null) }
     var pendingBulk by remember { mutableStateOf(false) }
+    var pendingMerge by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf(setOf<String>()) }
 
@@ -378,6 +381,9 @@ fun ConversationsScreen(
                             )
                         }
                     } else {
+                        if (state.convs.size > 1) {
+                            TextButton(onClick = { pendingMerge = true }) { Text("合并") }
+                        }
                         IconButton(onClick = onRefresh) {
                             Icon(Icons.Filled.Refresh, contentDescription = "刷新")
                         }
@@ -498,6 +504,33 @@ fun ConversationsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingBulk = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (pendingMerge) {
+        val target = state.convId.takeIf { id -> state.convs.any { it.id == id } }
+            ?: state.convs.firstOrNull()?.id.orEmpty()
+        val targetTitle = state.convs.firstOrNull { it.id == target }?.title ?: "当前这段生活"
+        val others = (state.convs.size - 1).coerceAtLeast(0)
+        AlertDialog(
+            onDismissRequest = { pendingMerge = false },
+            title = { Text("合并旧会话") },
+            text = {
+                Text(
+                    "把另外 $others 段旧会话合并进「$targetTitle」？\n\n" +
+                    "旧会话会删除；消息、近况、地点、东西、人和她记着的事都会并到同一条时间线上。\n" +
+                    "合并后旧消息按原来的真实时间排在前面，当前生活接着往后走。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingMerge = false
+                    onMerge()
+                }) { Text("合并") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMerge = false }) { Text("取消") }
             },
         )
     }

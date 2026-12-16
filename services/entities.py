@@ -33,7 +33,12 @@ def _state(item):
 
 
 def remember_props(db, conv_id, location, items):
-    """模型声明的物件：写进这个地点的实物清单"""
+    """模型/记录员声明的物件：写进这个地点的实物清单
+
+    除了名字/状态，还支持：
+    - `后果`：这东西留下的、还没处理完的事（写空串表示处理完了）；
+    - `消失` / `离开`：东西被带走、扔掉、彻底没了，从清单移除。
+    """
     if not location or not items:
         return []
     clean = []
@@ -41,7 +46,13 @@ def remember_props(db, conv_id, location, items):
         name = _name(item)
         if not name:
             continue
-        clean.append({"名字": name, "状态": _state(item)})
+        out = {"名字": name, "状态": _state(item)}
+        if item.get("消失") or item.get("离开") or item.get("gone"):
+            out["消失"] = True
+        if "后果" in item or "consequence" in item:
+            out["后果"] = str(item.get("后果") if "后果" in item
+                             else item.get("consequence") or "").strip()[:60]
+        clean.append(out)
     if not clean:
         return []
     try:
@@ -52,10 +63,11 @@ def remember_props(db, conv_id, location, items):
 
 
 def remember_people(db, conv_id, location, items, source="declared"):
-    """模型声明的人物：在场的人当 NPC 建/更新，电话联系人另记
+    """模型/记录员声明的人物：在场的人当 NPC 建/更新，电话联系人另记
 
     `source="event"` 用于偶然事件里塞进来的人：公共场合会出现，
     私人空间则不会（由 npc 的 visible 规则过滤）。
+    支持 `后果`（这个人留下的待处理的事；空串=处理完）与 `离开`（人走了）。
     """
     if not items:
         return []
@@ -66,7 +78,19 @@ def remember_people(db, conv_id, location, items, source="declared"):
             continue
         role = str(item.get("身份") or item.get("role") or "").strip()[:20]
         phone = bool(item.get("电话") or item.get("phone"))
+        leaving = bool(item.get("离开") or item.get("leave") or item.get("gone"))
+        has_note = "后果" in item or "note" in item
+        note = str(item.get("后果") if "后果" in item else item.get("note") or "").strip()[:60]
         try:
+            if leaving:
+                person = db.find_npc(conv_id, name)
+                if person and not person.get("phone"):
+                    # 在场的人走了：不再站在这个房间；电话联系人离开屋子仍然联系得到
+                    if has_note:
+                        db.update_npc_note(conv_id, name, note)
+                    db.set_npc_status(person["id"], "gone")
+                    saved.append(name)
+                continue
             person = npc.ensure_person(
                 db, conv_id, name, role=role,
                 location="" if phone else location,
@@ -75,6 +99,8 @@ def remember_people(db, conv_id, location, items, source="declared"):
                 source=source,
             )
             if person:
+                if has_note:
+                    db.update_npc_note(conv_id, name, note)
                 saved.append(name)
         except Exception as e:
             print(f"[实体] 人物登记失败: {e}")

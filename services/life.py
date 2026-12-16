@@ -25,6 +25,15 @@ from config import (
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _PUNCT_RE = re.compile(r"[\s，。、！？…~～,.!?\"'“”‘’（）()「」【】:：;；—\-]+")
 _GENERIC = {"好", "嗯", "哦", "好的", "知道了", "没什么", "随便", "都行", "哈哈"}
+# 心结的强度：1 有点在意 / 2 还在生气 / 3 真的伤到了。越重越不容易马上软下来。
+_TENSION_LABELS = {1: "有点在意", 2: "还在生气", 3: "真的伤到了"}
+
+
+def tension_label(intensity):
+    try:
+        return _TENSION_LABELS.get(max(1, min(3, int(intensity or 1))), "有点在意")
+    except Exception:
+        return "有点在意"
 
 
 def _readable(row):
@@ -112,8 +121,9 @@ def _notes_text(facts, threads, moments, self_notes, tensions):
         lines += [f"- {n['text']}" for n in reversed(open_threads)]
     open_tensions = [n for n in tensions if n.get("status") == "open"]
     if open_tensions:
-        lines.append("还没过去的事（tensions）：")
-        lines += [f"- {n['text']}" for n in reversed(open_tensions)]
+        lines.append("还没过去的事（tensions，强度 1=有点在意 / 2=还在生气 / 3=真的伤到了）：")
+        lines += [f"- （{tension_label(n.get('intensity'))}）{n['text']}"
+                  for n in reversed(open_tensions)]
     if moments:
         lines.append("最近留下的片段：")
         lines += [f"- {n['text']}" for n in reversed(moments[:6])]
@@ -177,25 +187,46 @@ def _merge(db, conv_id, data, now_minutes):
         threads.append({"text": text, "status": "open"})
         added["threads"].append(text)
 
-    # 2b) 新 tension：和已有重复的不再加；之前说开的又冒出来就重新打开
+    # 2b) 新 tension：和已有重复的不再加；之前说开的又冒出来就重新打开。
+    # 支持两种写法：字符串（旧）或 {"text": "...", "强度": 1|2|3}。
+    def _tension_item(raw):
+        if isinstance(raw, dict):
+            text = _clean(raw.get("text") or raw.get("内容") or "")
+            try:
+                strength = int(raw.get("强度") or raw.get("intensity") or 1)
+            except Exception:
+                strength = 1
+            return text, max(1, min(3, strength))
+        return _clean(raw), 1
+
     open_t = [n for n in tensions if n.get("status") == "open"]
-    for raw in _list("tensions"):
-        text = _clean(raw)
+    for raw in (data.get("tensions") or []):
+        text, strength = _tension_item(raw)
         if not text:
             continue
         hit = next((n for n in tensions if _similar(text, n["text"])), None)
         if hit:
+            changed = False
             if hit.get("status") != "open":
                 db.update_life_note(hit["id"], status="open", text=text)
                 hit["status"] = "open"
+                changed = True
+            old_strength = int(hit.get("intensity") or 1)
+            if old_strength != strength:
+                # 气消了一些/又重了：更新强度，而不是叠一条新的
+                db.update_life_note(hit["id"], intensity=strength)
+                hit["intensity"] = strength
+                changed = True
+            if changed:
                 added["tensions"].append(text)
             continue
         if len(open_t) >= LIFE_NOTES_MAX_TENSIONS:
             continue
         db.add_life_note(conv_id, "tension", text, status="open",
-                         importance=8, story_minutes=now_minutes)
-        open_t.append({"text": text, "status": "open"})
-        tensions.append({"text": text, "status": "open"})
+                         importance=8, story_minutes=now_minutes, intensity=strength)
+        rec = {"text": text, "status": "open", "intensity": strength}
+        open_t.append(rec)
+        tensions.append(rec)
         added["tensions"].append(text)
 
     # 3) facts / self / moments：只增不删，去重 + 封顶
@@ -295,8 +326,11 @@ def life_block(db, conv_id, limit_moments=4):
         return ""
     if facts or threads or moments or self_notes or tensions:
         lines = ["【我们之间】（你都记得；不用刻意提起，合适的时候自然会想到。"
-                 "「心里还搁着」的事没过去就不用装作没事，真的说开了再放下）"]
-        lines += [f"- 心里还搁着：{n['text']}" for n in reversed(tensions)]
+                 "「心里还搁着」的事没过去就不用装作没事：有点在意可以慢慢缓，"
+                 "还在生气/真的伤到了就不会一两句就软下来；但对方认真道歉、把话说开了，"
+                 "也别一直端着。真的过去了再放下）"]
+        lines += [f"- 心里还搁着（{tension_label(n.get('intensity'))}）：{n['text']}"
+                  for n in reversed(tensions)]
         lines += [f"- 你自己最近：{n['text']}" for n in reversed(self_notes)]
         lines += [f"- 青梅：{n['text']}" for n in reversed(facts)]
         lines += [f"- 说好的/还没做完：{n['text']}" for n in reversed(threads)]
@@ -317,6 +351,15 @@ def life_block(db, conv_id, limit_moments=4):
     return "\n".join(lines)
 
 
+def open_tensions(db, conv_id):
+    """还没过去的事（供自动和好判定/调试用）"""
+    try:
+        return db.get_life_notes(conv_id, kind="tension", status="open",
+                                 limit=LIFE_NOTES_MAX_TENSIONS)
+    except Exception:
+        return []
+
+
 def notes_payload(db, conv_id):
     """给界面/接口看的记忆：近况面板与调试用。"""
     try:
@@ -327,12 +370,18 @@ def notes_payload(db, conv_id):
         tensions = db.get_life_notes(conv_id, kind="tension", status="open",
                                      limit=LIFE_NOTES_MAX_TENSIONS)
     except Exception:
-        return {"facts": [], "self": [], "threads": [], "moments": [], "tensions": []}
+        return {"facts": [], "self": [], "threads": [], "moments": [], "tensions": [],
+                "tension_details": []}
     return {
         "facts": [n["text"] for n in reversed(facts)],
         "self": [n["text"] for n in reversed(self_notes)],
         "threads": [{"text": n["text"], "status": n.get("status", "open")}
                     for n in reversed(threads)],
         "moments": [n["text"] for n in reversed(moments)],
-        "tensions": [n["text"] for n in reversed(tensions)],
+        # 界面直接显示强度；同时给出原始明细供调试/测试
+        "tensions": [f"（{tension_label(n.get('intensity'))}）{n['text']}"
+                     for n in reversed(tensions)],
+        "tension_details": [{"text": n["text"],
+                             "intensity": int(n.get("intensity") or 1)}
+                            for n in reversed(tensions)],
     }

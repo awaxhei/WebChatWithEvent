@@ -13,8 +13,17 @@ API_KEY_HEADER = "X-DeepSeek-API-Key"
 
 
 def request_api_key():
-    """读取当前请求携带的用户 API Key，没有则返回 None（使用服务端默认 key）"""
+    """读取当前请求携带的用户 API Key，没有则返回 None（使用服务端默认 key）
+
+    v9.0：顺手记在进程内 runtime 里，后台自主 tick 在没有客户端轮询时也能用同一个 Key。
+    """
     key = (request.headers.get(API_KEY_HEADER) or "").strip()
+    if key:
+        try:
+            from core import runtime
+            runtime.remember_key(getattr(request, "user_id", None), key)
+        except Exception:
+            pass
     return key or None
 
 

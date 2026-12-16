@@ -258,6 +258,12 @@ if __name__ == "__main__":
         _t = threading.Thread(target=_serve, args=(_host,), daemon=True)
         _t.start()
         threads.append(_t)
+    # v9.0：客户端关掉后，服务端继续替她过日子（每 30 秒看一次活跃会话）
+    try:
+        from services import server_tick
+        server_tick.start(app, db, deepseek)
+    except Exception as e:
+        print(f"  [后台tick] 启动失败: {e}")
     try:
         while any(t.is_alive() for t in threads):
             threads[0].join(timeout=1)

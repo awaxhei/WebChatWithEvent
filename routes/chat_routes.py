@@ -20,6 +20,7 @@ from flask import Blueprint, request, Response, jsonify
 import core.clock as clock
 import core.locations as locations
 import core.pronoun as pronoun
+import core.runtime as runtime
 import core.props as props
 import core.system_text as system_text
 import core.scenes as scenes
@@ -626,6 +627,11 @@ def chat():
                 print(f"[生活] 自动新会话继承失败: {e}")
 
     locations.ensure_defaults(db, conv_id)
+    # v9.0：告诉后台 tick「客户端正在聊天」，别在同一段生活上同时推进
+    try:
+        runtime.mark_chat(conv_id, True)
+    except Exception:
+        pass
     _mark("会话/地点初始化")
 
     is_push_cmd = False
@@ -986,9 +992,23 @@ def chat():
                     yield _sse({"type": "npc_phone",
                                 "name": person.get("name") or "对方",
                                 "content": contact_text})
+        # v9.0：心里还搁着事时，每轮多看一眼——认真道歉/说开就关掉，气消一点就降强度，
+        # 不用等攒满 3 条玩家消息才处理（和好不该延迟好几轮）。
+        if life.open_tensions(db, conv_id):
+            try:
+                added = life.extract(db, conv_id, deepseek, now_minutes,
+                                     api_key=api_key, force=True)
+                if added:
+                    yield _sse({"type": "life_notes", "added": added})
+            except Exception as e:
+                print(f"[和好判定] 跳过: {e}")
         # 她的「动作」要当场推给前端：只落库的话，手机 App 不重开界面就一条也看不到
         for act in actions or []:
             yield _sse({"type": "yuxia_action", "content": act})
+        try:
+            runtime.mark_chat(conv_id, False)
+        except Exception:
+            pass
         yield _sse({"type": "done", "conv_id": conv_id, "msg_count": msg_count,
                     "is_push_cmd": is_push_cmd, "channel": channel,
                     "co_located": co_located, "story_time": story_time})
@@ -1564,6 +1584,10 @@ def idle(conv_id):
         return jsonify({"acted": False, "paused": True,
                         "unread": db.get_phone_unread(conv_id)})
 
+    try:
+        runtime.touch_client(conv_id)
+    except Exception:
+        pass
     api_key = request_api_key()
     now = time_keeper.init_clock(db, conv_id)
     # v8.1：跨了日程时段就先让她走到该在的地方；然后再结算离开期间、再考虑主动说话。
@@ -1641,6 +1665,10 @@ def atmosphere(conv_id):
     data = request.get_json(silent=True) or {}
     is_push_cmd = data.get("is_push_cmd", False)
     msg_count = data.get("msg_count", 0)
+    try:
+        runtime.touch_client(conv_id)
+    except Exception:
+        pass
     api_key = request_api_key()
 
     def generate():

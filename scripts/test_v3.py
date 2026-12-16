@@ -559,6 +559,9 @@ def test_migration():
                 " WHERE (life_start_date IS NULL OR life_start_date='')"
                 "   AND created_at IS NOT NULL AND created_at<>''").fetchone()[0]
             user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            prop_cols = {r[1] for r in conn.execute("PRAGMA table_info(props)")}
+            npc_cols = {r[1] for r in conn.execute("PRAGMA table_info(npcs)")}
+            note_cols = {r[1] for r in conn.execute("PRAGMA table_info(life_notes)")}
         finally:
             conn.close()
 
@@ -579,6 +582,17 @@ def test_migration():
         check("v21 新记忆类型 self/tension 可写入",
               db.count_life_notes(conv21, "self") == 1
               and db.count_life_notes(conv21, "tension", "open") == 1)
+        check("v22 用户版本已到 22", user_version >= 22, str(user_version))
+        check("v22 props.consequence / npcs.note / life_notes.intensity 已补列",
+              "consequence" in prop_cols and "note" in npc_cols and "intensity" in note_cols,
+              f"{sorted(prop_cols)} / {sorted(npc_cols)} / {sorted(note_cols)}")
+        db.set_prop(conv21, "公寓客厅", "马克杯", "地上，碎了", consequence="要扫干净")
+        got_prop = db.get_props(conv21, "公寓客厅")[0]
+        check("v22 物件后果可写入", got_prop.get("consequence") == "要扫干净", str(got_prop))
+        db.update_life_note(db.add_life_note(conv21, "tension", "测试心结", intensity=3),
+                            intensity=1)
+        tn = db.get_life_notes(conv21, "tension", "open")[0]
+        check("v22 心结强度可更新", int(tn.get("intensity") or 0) == 1, str(tn))
 
         convs = db.get_conversations(1)
         check("旧会话数据仍在", len(convs) >= 1)

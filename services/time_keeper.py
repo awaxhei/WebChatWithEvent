@@ -62,8 +62,15 @@ def init_clock(db, conv_id):
     都是第一天早上），之后按真实流逝推进。所以「第N天 HH:MM」就是此刻的世界。
     """
     minutes = db.get_story_minutes(conv_id)
+    try:
+        anchored, at = db.get_story_anchor(conv_id)
+    except Exception:
+        anchored, at = int(minutes or 0), 0.0
 
-    if not minutes:
+    # 注意：0 是合法时间（新会话刚好在 00:00 建立，或 set_story_minutes(0)）。
+    # 只有「分钟=0 且从没写过时间锚点」才是未初始化；以前把 0 当未初始化，
+    # 午夜 00:00 建立/读取的会话会每次都被重置成 00:00。
+    if minutes == 0 and not at:
         if TIME_FOLLOW_REAL:
             minutes = real_minutes(conv_id, db)
         else:
@@ -76,10 +83,6 @@ def init_clock(db, conv_id):
         db.set_story_minutes(conv_id, minutes)
         return minutes
 
-    try:
-        anchored, at = db.get_story_anchor(conv_id)
-    except Exception:
-        anchored, at = int(minutes), 0.0
     if at:
         drift_min = int((time.time() - at) // 60)
         if drift_min > 0:

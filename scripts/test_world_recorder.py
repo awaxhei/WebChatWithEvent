@@ -28,6 +28,7 @@ from app import app, db as app_db            # noqa: E402
 from core.auth import generate_token         # noqa: E402
 import core.locations as locations           # noqa: E402
 import routes.chat_routes as chat_mod        # noqa: E402
+import services.npc as npc                   # noqa: E402
 import services.world_recorder as recorder   # noqa: E402
 
 FAILED = []
@@ -142,6 +143,9 @@ def main():
     # ── 1) 她只说话/动作；记录员读出道具、新物件、新人物、状态、接触
     conv1 = new_conv(user, "公寓客厅", "公寓客厅")
     app_db.set_prop(conv1, "公寓客厅", "马克杯", "桌上")
+    # 跨轮消歧：别处的旧东西、之前出现过的人也要在记录员的上下文里
+    app_db.set_prop(conv1, "厨房", "保温杯", "灶台边")
+    npc.ensure_person(app_db, conv1, "室友小周", role="室友", location="厨房")
     obs1 = {
         "接触": "碰到",
         "对谁": "",
@@ -176,6 +180,14 @@ def main():
     obs_msg = stub1.observer_prompts[0][1][0]["content"]
     check("记录员看到了已有道具和这一轮回复",
           "马克杯" in obs_msg and "把马克杯搁到窗台上" in obs_msg, obs_msg[-500:])
+    check("跨轮消歧：记录员看得到别处的旧东西",
+          "最近出现过的东西" in obs_msg and "保温杯" in obs_msg and "厨房" in obs_msg,
+          obs_msg[-700:])
+    check("跨轮消歧：记录员看得到之前出现过的人",
+          "最近出现过的人" in obs_msg and "室友小周" in obs_msg, obs_msg[-700:])
+    check("记录员提示要求沿用旧名字、不要新建近名",
+          "那个箱子" in recorder.WORLD_RECORDER_PROMPT
+          and "不要新建近名" in recorder.WORLD_RECORDER_PROMPT)
 
     # ── 2) 异地：记录员判断动作碰到青梅 → 动作不成立；自己的动作照收
     conv2 = new_conv(user, "公寓客厅", "厨房")

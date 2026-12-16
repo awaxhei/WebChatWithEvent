@@ -87,6 +87,19 @@ object Api {
         }
     }
 
+    /** v9.0：把旧会话合并进当前这段生活（单一时间线）；返回统计与 max_message_id */
+    fun mergeConversations(ctx: Context, targetId: String, sourceIds: List<String>): JSONObject {
+        val body = JSONObject()
+            .put("target_id", targetId)
+            .put("source_ids", JSONArray(sourceIds))
+            .put("delete_sources", true)
+        val req = builder(ctx, "/api/history/merge")
+            .post(body.toString().toRequestBody(JSON_MEDIA)).build()
+        client.newCall(req).execute().use { resp ->
+            return parse(resp, resp.body?.string().orEmpty())
+        }
+    }
+
     fun history(ctx: Context, conv: String): JSONObject {
         val req = builder(ctx, "/api/history/$conv").get().build()
         client.newCall(req).execute().use { resp ->

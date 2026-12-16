@@ -16,7 +16,7 @@ import json
 # 明显的亲密信号：命中一个就算第 2 档
 STRONG = (
     "亲吻", "吻", "亲了", "亲了亲", "做爱", "脱衣服", "脱掉", "脱光", "洗澡", "浴室",
-    "胸", "大腿", "腰", "喘", "呻吟", "裸", "湿了", "舔", "床上", "被窝里",
+    "胸", "大腿", "腰上", "腰侧", "搂腰", "腰肢", "喘", "呻吟", "裸", "湿了", "舔", "床上", "被窝里",
     "压着", "按住", "体内", "进入", "颤", "酥", "敏感", "绷紧", "腿软", "发烫",
 )
 # 身体接触的动词：命中一个算第 1 档，两个以上算第 2 档
@@ -56,16 +56,18 @@ def recent_text(db, conv_id, limit=None):
 def level(db, conv_id, limit=None):
     """这一档接触有多近：0 / 1 / 2
 
-    以她自己声明的 `接触` 为准（存在 conversations.contact_level）；文字扫描只是
-    在还没有声明时（这一轮刚接触）给她一个起步的提示。门控用声明值，不用扫描。
+    以她自己声明的 `接触` 或世界记录员/小判定的结果为准（存在 conversations.contact_level）；
+    文字扫描只在**从来没判定过**（contact_at=0 且 stored=0）时做起步提示。
+    v9.0 起一旦有过判定就完全听判定的——否则「弯腰」里的「腰」会把普通动作误判成亲密。
     """
-    stored = 0
+    stored, at = 0, 0
     try:
-        stored, _at = db.get_contact_level(conv_id)
+        stored, at = db.get_contact_level(conv_id)
     except Exception:
-        stored = 0
-    scanned = _scan(db, conv_id, limit)
-    return max(stored, scanned)
+        stored, at = 0, 0
+    if stored or at:
+        return stored
+    return _scan(db, conv_id, limit)
 
 
 def _scan(db, conv_id, limit=None):

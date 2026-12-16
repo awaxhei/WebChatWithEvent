@@ -125,10 +125,20 @@ def _entries(data, key, max_n):
                 rec["身份"] = role
             if item.get("电话") or item.get("phone"):
                 rec["电话"] = True
+            if item.get("离开") or item.get("leave") or item.get("gone"):
+                rec["离开"] = True
+            if "后果" in item or "note" in item:
+                rec["后果"] = str(item.get("后果") if "后果" in item
+                                 else item.get("note") or "").strip()[:60]
         else:
             state = str(item.get("状态") or item.get("state") or "").strip()[:80]
             if state:
                 rec["状态"] = state
+            if item.get("消失") or item.get("gone"):
+                rec["消失"] = True
+            if "后果" in item or "consequence" in item:
+                rec["后果"] = str(item.get("后果") if "后果" in item
+                                 else item.get("consequence") or "").strip()[:60]
         out.append(rec)
         if len(out) >= max_n:
             break
@@ -191,6 +201,20 @@ def observe(db, conv_id, deepseek, raw_reply, yuxia_loc, co_located,
             ctx.append(block)
     except Exception:
         pass
+    # 跨轮消歧：她只说「那个箱子/刚才的杯子」时，记录员得知道别处还有哪些东西
+    try:
+        all_props = db.get_all_props(conv_id, limit=25)
+        if all_props:
+            parts = []
+            for p in all_props:
+                state = (p.get("state") or "").strip()
+                cq = (p.get("consequence") or "").strip()
+                desc = "；".join(x for x in (state, f"后果：{cq}" if cq else "") if x)
+                parts.append(f"{p['name']}（{p.get('location') or '某处'}"
+                             + (f"：{desc}" if desc else "") + "）")
+            ctx.append("【最近出现过的东西】" + "、".join(parts))
+    except Exception:
+        pass
     try:
         present = npc.present_block(db, conv_id, yuxia_loc)
         if present:
@@ -198,6 +222,16 @@ def observe(db, conv_id, deepseek, raw_reply, yuxia_loc, co_located,
         contacts = npc.contacts_block(db, conv_id)
         if contacts:
             ctx.append(contacts)
+        # 跨轮消歧：不在场的、在别处的、之前来过的人
+        people = [p for p in db.get_npcs(conv_id)
+                  if not npc._is_bogus_name(p.get("name"))]
+        if people:
+            parts = []
+            for p in people[:15]:
+                where = "电话" if p.get("phone") else (p.get("location") or "某处")
+                note = (p.get("note") or "").strip()
+                parts.append(f"{p['name']}（{where}" + (f"｜{note}" if note else "") + "）")
+            ctx.append("【最近出现过的人】" + "、".join(parts))
     except Exception:
         pass
     if rows:

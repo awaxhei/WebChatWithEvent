@@ -410,6 +410,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         deleteConversations(listOf(id))
     }
 
+    /** v9.0：把其它旧会话合并进当前这段生活（只剩一条时间线）；完成后打开合并后的会话 */
+    fun mergeConversations() {
+        val target = state.convId.takeIf { id -> state.convs.any { it.id == id } }
+            ?: state.convs.firstOrNull()?.id.orEmpty()
+        if (target.isBlank()) {
+            state = state.copy(toast = "还没有可以合并的生活")
+            return
+        }
+        val sources = state.convs.map { it.id }.filter { it != target }
+        if (sources.isEmpty()) {
+            state = state.copy(toast = "只有这一段生活，没有需要合并的旧会话")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    Api.mergeConversations(app, target, sources)
+                }
+                // 消息重建后 id 会变：把通知游标推到这个会话当前的最大 id，避免漏提醒
+                Prefs.setLastSeenId(app, res.optLong("max_message_id", 0))
+                val n = res.optInt("messages", 0)
+                loadConversations()
+                openConversation(target)
+                state = state.copy(toast = "已合并 ${sources.size} 段旧会话（消息 $n 条）")
+            } catch (e: Exception) {
+                state = state.copy(toast = e.message ?: "合并失败，请稍后再试")
+            }
+        }
+    }
+
     /** 批量删除：删完回到列表；当前正在聊的那个也在里面就清空会话 */
     fun deleteConversations(ids: List<String>) {
         if (ids.isEmpty()) return

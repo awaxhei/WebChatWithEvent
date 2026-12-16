@@ -216,8 +216,8 @@ def main():
     check("主对话能看到青梅怕冷", "青梅怕冷" in chat_llm.stream_prompt)
     check("主对话能看到她自己的事", "你自己最近：尤夏下周一要交数据库作业" in chat_llm.stream_prompt,
           chat_llm.stream_prompt[-800:])
-    check("主对话能看到没过去的事",
-          "心里还搁着：昨晚那句玩笑她还没完全缓过来" in chat_llm.stream_prompt
+    check("主对话能看到没过去的事（带强度）",
+          "心里还搁着（有点在意）：昨晚那句玩笑她还没完全缓过来" in chat_llm.stream_prompt
           and "不用装作没事" in chat_llm.stream_prompt,
           chat_llm.stream_prompt[-800:])
     check("主对话能看到还没做完的事", "周六去超市买洗衣液" in chat_llm.stream_prompt)

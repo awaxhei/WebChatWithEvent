@@ -1651,6 +1651,7 @@ class HistoryManager {
         this.chatManager = chatManager;
         this.listEl = document.getElementById('historyList');
         this.btnNewChat = document.getElementById('btnNewChat');
+        this.btnMergeOld = document.getElementById('btnMergeOld');
         this.btnBulkMode = document.getElementById('btnBulkMode');
         this.bulkBar = document.getElementById('bulkBar');
         this.bulkAll = document.getElementById('bulkAll');
@@ -1685,6 +1686,7 @@ class HistoryManager {
             this._setActive(convId);
             this.chatManager.loadConversation(convId);
         });
+        if (this.btnMergeOld) this.btnMergeOld.addEventListener('click', () => this.mergeOldConversations());
         if (this.btnBulkMode) this.btnBulkMode.addEventListener('click', () => this._toggleSelectMode());
         if (this.bulkAll) this.bulkAll.addEventListener('change', () => this._toggleAll(this.bulkAll.checked));
         if (this.btnBulkDelete) this.btnBulkDelete.addEventListener('click', () => this.deleteSelected());
@@ -1697,6 +1699,41 @@ class HistoryManager {
             this._render(this.conversations);
             return this.conversations;
         } catch (e) { this.listEl.innerHTML = ''; return []; }
+    }
+    /** v9.0：把其它旧会话合并进当前这段生活，真正只剩一条时间线 */
+    async mergeOldConversations() {
+        await this.loadHistory();
+        const target = this.chatManager.currentConvId || (this.conversations[0] && this.conversations[0].id);
+        if (!target) { alert('还没有可以合并的生活。'); return; }
+        const sources = this.conversations.filter(c => c.id !== target).map(c => c.id);
+        if (!sources.length) { alert('只有这一段生活，没有需要合并的旧会话。'); return; }
+        const targetTitle = this.conversations.find(c => c.id === target);
+        const name = targetTitle && targetTitle.title && targetTitle.title !== '新对话'
+            ? `「${targetTitle.title}」` : '当前这段生活';
+        const ok = confirm(
+            `把另外 ${sources.length} 段旧会话合并进${name}？\n\n` +
+            '旧会话会删除；消息、近况、地点、东西、人和她记着的事都会并到同一条时间线上。\n' +
+            '合并后旧消息会按原来的真实时间排在前面，当前生活接着往后走。'
+        );
+        if (!ok) return;
+        this.btnMergeOld.disabled = true;
+        try {
+            const res = await authFetch('/api/history/merge', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ target_id: target, source_ids: sources, delete_sources: true }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || '合并失败');
+            await this.loadHistory();
+            await this.chatManager.loadConversation(target);
+            alert(`已合并 ${data.merged_sources ? data.merged_sources.length : sources.length} 段旧会话：` +
+                  `消息 ${data.messages} 条、近况 ${data.events} 条、记忆 ${data.life_notes} 条。`);
+        } catch (e) {
+            alert(e.message || '合并失败');
+        } finally {
+            this.btnMergeOld.disabled = false;
+        }
     }
     _render(conversations) {
         if (!conversations || conversations.length === 0) {

@@ -114,6 +114,8 @@ class ChatDB:
                                     CHECK(status IN ('open','done')),
                     importance      INTEGER DEFAULT 6,
                     story_minutes   INTEGER DEFAULT 0,
+                    -- v22：心里的分量 1=有点在意 2=还在生气 3=真的伤到了（目前用于 tension）
+                    intensity       INTEGER DEFAULT 1,
                     created_at      TEXT DEFAULT (datetime('now','localtime')),
                     updated_at      TEXT DEFAULT (datetime('now','localtime')),
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
@@ -153,6 +155,8 @@ class ChatDB:
                     phone           INTEGER DEFAULT 0,
                     declared        INTEGER DEFAULT 0,
                     source          TEXT DEFAULT '',
+                    -- v22：这个人出现后留下的、还没处理完的事（欠人情、约好再来……）
+                    note            TEXT DEFAULT '',
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_npcs_conv ON npcs(conversation_id, status);
@@ -164,6 +168,8 @@ class ChatDB:
                     location        TEXT NOT NULL,
                     name            TEXT NOT NULL,
                     state           TEXT DEFAULT '',
+                    -- v22：这件东西现在的状态带来的、还没处理完的后果（洒了一地/坏了/用完要买）
+                    consequence     TEXT DEFAULT '',
                     updated_at      TEXT DEFAULT (datetime('now','localtime')),
                     UNIQUE(conversation_id, location, name),
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
@@ -385,6 +391,23 @@ class ChatDB:
                     conn.execute("PRAGMA user_version=21")
             except Exception as e:
                 print(f"[迁移] v21 life_notes 重建跳过: {e}")
+            # v22：后果闭环 + 心结强度。只补列，不改旧数据。
+            # props.consequence：东西现在的状态留下的待处理后果；
+            # npcs.note：这个人出现后留下的待处理的事；
+            # life_notes.intensity：tension 的强度（1 有点在意 / 2 还在生气 / 3 真的伤到了）。
+            try:
+                if version < 22:
+                    for _table, _col, _ddl in (
+                            ("props", "consequence", "TEXT DEFAULT ''"),
+                            ("npcs", "note", "TEXT DEFAULT ''"),
+                            ("life_notes", "intensity", "INTEGER DEFAULT 1")):
+                        try:
+                            conn.execute(f"ALTER TABLE {_table} ADD COLUMN {_col} {_ddl}")
+                        except sqlite3.OperationalError:
+                            pass
+                    conn.execute("PRAGMA user_version=22")
+            except Exception as e:
+                print(f"[迁移] v22 补列跳过: {e}")
 
             # v7：早期自主行动事件没有 tier 标记，按"misc + completed"回填成 self，
             # 否则她自己的动作会被当成"世界发生的事"喂回给她（AI C 产出的 misc 都是 active）
@@ -450,6 +473,22 @@ class ChatDB:
     def get_conversations(self, user_id):
         with self._get_conn() as conn:
             rows = conn.execute("SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC", (user_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_conversation_row(self, conv_id):
+        """整行会话（合并生活/后台 tick 用）"""
+        with self._get_conn() as conn:
+            row = conn.execute("SELECT * FROM conversations WHERE id=?", (conv_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_tick_candidates(self, active_since, limit=5):
+        """后台自主 tick 的候选：未暂停、最近还活跃（last_seen_at 在窗口内）的会话"""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, user_id, last_seen_at, last_user_at FROM conversations"
+                " WHERE paused=0 AND last_seen_at>=? AND last_seen_at>0"
+                " ORDER BY last_seen_at DESC LIMIT ?",
+                (float(active_since), int(limit))).fetchall()
         return [dict(r) for r in rows]
 
     def get_life_source(self, user_id, exclude_id=""):
@@ -895,12 +934,13 @@ class ChatDB:
 
     # ----- v19：生活记忆（关于青梅 / 还没做完的事 / 值得留下的片段） -----
     def add_life_note(self, conv_id, kind, text, status="open", importance=6,
-                      story_minutes=0):
+                      story_minutes=0, intensity=1):
         with self._get_conn() as conn:
             cur = conn.execute(
                 "INSERT INTO life_notes(conversation_id, kind, text, status, importance,"
-                " story_minutes) VALUES(?,?,?,?,?,?)",
-                (conv_id, kind, text, status, int(importance), int(story_minutes)))
+                " story_minutes, intensity) VALUES(?,?,?,?,?,?,?)",
+                (conv_id, kind, text, status, int(importance), int(story_minutes),
+                 max(1, min(3, int(intensity or 1)))))
             return cur.lastrowid
 
     def get_life_notes(self, conv_id, kind=None, status=None, limit=80):
@@ -919,7 +959,7 @@ class ChatDB:
                 " ORDER BY id DESC LIMIT ?", args).fetchall()
         return [dict(r) for r in rows]
 
-    def update_life_note(self, note_id, status=None, text=None):
+    def update_life_note(self, note_id, status=None, text=None, intensity=None):
         sets, args = [], []
         if status:
             sets.append("status=?")
@@ -927,6 +967,9 @@ class ChatDB:
         if text is not None:
             sets.append("text=?")
             args.append(text)
+        if intensity is not None:
+            sets.append("intensity=?")
+            args.append(max(1, min(3, int(intensity))))
         if not sets:
             return 0
         sets.append("updated_at=datetime('now','localtime')")
@@ -1113,27 +1156,67 @@ class ChatDB:
                 " ON CONFLICT(conversation_id, day) DO UPDATE SET payload=excluded.payload",
                 (conv_id, int(day), payload or "{}"))
 
+    def get_day_schedules(self, conv_id):
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT day, payload, created_at FROM day_schedules"
+                " WHERE conversation_id=? ORDER BY day ASC", (conv_id,)).fetchall()
+        return [dict(r) for r in rows]
+
     # ----- v11：地点里的实物 -----
     def get_props(self, conv_id, location, limit=12):
         with self._get_conn() as conn:
             rows = conn.execute(
-                "SELECT name, state FROM props WHERE conversation_id=? AND location=?"
+                "SELECT name, state, consequence FROM props"
+                " WHERE conversation_id=? AND location=?"
                 " ORDER BY id ASC LIMIT ?",
                 (conv_id, location, int(limit))).fetchall()
         return [dict(r) for r in rows]
 
-    def set_prop(self, conv_id, location, name, state):
-        """记一样东西的状态（同名就更新）"""
+    def get_all_props(self, conv_id, limit=40):
+        """整个会话里所有地点的东西（世界记录员/合并生活要用）"""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT location, name, state, consequence, updated_at FROM props"
+                " WHERE conversation_id=? ORDER BY updated_at DESC, id DESC LIMIT ?",
+                (conv_id, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_prop(self, conv_id, location, name, state, consequence=None):
+        """记一样东西的状态（同名就更新）
+
+        `consequence=None`：保留原来的后果（只动位置/状态时别把待处理的事抹掉）；
+        传空串表示后果已处理完；传文字表示留下新的后果。
+        """
         name = (name or "").strip()[:16]
         if not name or not location:
             return None
+        st = (state or "").strip()[:40]
         with self._get_conn() as conn:
-            conn.execute(
-                "INSERT INTO props(conversation_id, location, name, state) VALUES(?,?,?,?)"
-                " ON CONFLICT(conversation_id, location, name)"
-                " DO UPDATE SET state=excluded.state, updated_at=datetime('now','localtime')",
-                (conv_id, location, name, (state or "").strip()[:40]))
+            if consequence is None:
+                conn.execute(
+                    "INSERT INTO props(conversation_id, location, name, state) VALUES(?,?,?,?)"
+                    " ON CONFLICT(conversation_id, location, name)"
+                    " DO UPDATE SET state=excluded.state, updated_at=datetime('now','localtime')",
+                    (conv_id, location, name, st))
+            else:
+                cq = (consequence or "").strip()[:60]
+                conn.execute(
+                    "INSERT INTO props(conversation_id, location, name, state, consequence)"
+                    " VALUES(?,?,?,?,?)"
+                    " ON CONFLICT(conversation_id, location, name)"
+                    " DO UPDATE SET state=excluded.state, consequence=excluded.consequence,"
+                    " updated_at=datetime('now','localtime')",
+                    (conv_id, location, name, st, cq))
         return name
+
+    def delete_prop(self, conv_id, location, name):
+        """东西被带走/扔掉/彻底没了：从清单里移除"""
+        with self._get_conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM props WHERE conversation_id=? AND location=? AND name=?",
+                (conv_id, location, (name or "").strip()[:16]))
+            return cur.rowcount
 
     def get_prop_names(self, conv_id, location):
         return [p["name"] for p in self.get_props(conv_id, location)]
@@ -1383,9 +1466,26 @@ class ChatDB:
                 return dict(r)
         return None
 
+    def find_npc_any(self, conv_id, name):
+        """不管在不在场：用来让离开的人再次出现时复活，而不是新建一个同名的人"""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM npcs WHERE conversation_id=? AND name=?"
+                " ORDER BY CASE WHEN status='active' THEN 0 ELSE 1 END, id DESC LIMIT 1",
+                (conv_id, name)).fetchone()
+        return dict(row) if row else None
+
     def set_npc_status(self, npc_id, status):
         with self._get_conn() as conn:
             conn.execute("UPDATE npcs SET status=? WHERE id=?", (status, npc_id))
+
+    def update_npc_note(self, conv_id, name, note):
+        """记下这个人出现后留下的、还没处理完的事；空串表示处理完了"""
+        with self._get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE npcs SET note=? WHERE conversation_id=? AND name=? AND status='active'",
+                ((note or "").strip()[:60], conv_id, name))
+            return cur.rowcount
 
     def set_npc_location(self, npc_id, location):
         with self._get_conn() as conn:

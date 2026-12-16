@@ -251,6 +251,14 @@ def ensure_person(db, conv_id, name, role="", location="", phone=False, persona=
     role = (role or "").strip()[:20] or _role_of(name)
     try:
         existing = db.find_npc(conv_id, name)
+        if not existing:
+            # v22：之前离开的人又出现了：复活同一个人（保留他的待处理的事/身份），
+            # 不再新建一个同名 NPC。
+            old = db.find_npc_any(conv_id, name)
+            if old and old.get("status") == "gone":
+                db.set_npc_status(old["id"], "active")
+                existing = db.find_npc(conv_id, name) or old
+                existing["status"] = "active"
     except Exception:
         existing = None
     if existing:
@@ -295,13 +303,26 @@ def phone_contacts(db, conv_id):
         return []
 
 
+def _person_label(p):
+    """「名字（身份｜还没处理的事）」：人出现后留下的后果跟着人走"""
+    text = p["name"]
+    if p.get("role") and p["role"] != p["name"]:
+        text += f"（{p['role']}"
+        note = (p.get("note") or "").strip()
+        if note:
+            text += f"｜{note}"
+        text += "）"
+    elif (p.get("note") or "").strip():
+        text += f"（{(p.get('note') or '').strip()}）"
+    return text
+
+
 def contacts_block(db, conv_id):
     """给提示词用：手机里能联系到谁"""
     people = phone_contacts(db, conv_id)
     if not people:
         return ""
-    names = "、".join(f"{p['name']}（{p['role']}）" if p.get("role") and p["role"] != p["name"]
-                     else p["name"] for p in people)
+    names = "、".join(_person_label(p) for p in people)
     return f"【手机里的联系人】{names}"
 
 
@@ -546,6 +567,5 @@ def present_block(db, conv_id, location):
         present = [n for n in present if is_regular(n)]
     if not present:
         return ""
-    names = "、".join(f"{n['name']}（{n['role']}）" if n.get("role") and n["role"] != n["name"]
-                     else n["name"] for n in present)
+    names = "、".join(_person_label(n) for n in present)
     return f"【现场还有】{names}"

@@ -431,8 +431,12 @@ def _note_none(db, conv_id, now_minutes):
 
 
 def maybe_act(db, conv_id, deepseek, now_minutes, context_brief, api_key=None,
-              msg_count=0, idle=False):
-    """问她要不要自主行动；返回行动详情或 None"""
+              msg_count=0, idle=False, allow_lead=True):
+    """问她要不要自主行动；返回行动详情或 None
+
+    `allow_lead=False`：后台 tick 用——青梅不在屏幕前，她可以自己走开/做事/发消息，
+    但不该替不在场的人决定「拉着青梅一起去某处」。
+    """
     # 睡着的时候她不会主动发消息：否则手机上会出现「起床了没？」配着系统那句「她睡着了」
     if _asleep_now(db, conv_id, now_minutes):
         return None
@@ -498,9 +502,9 @@ def maybe_act(db, conv_id, deepseek, now_minutes, context_brief, api_key=None,
     if action == "move":
         return _do_move(db, conv_id, decision, yuxia_loc, now_minutes)
 
-    # 带青梅一起走：只有两人在一起时才有这个选项
+    # 带青梅一起走：只有两人在一起时才有这个选项；后台 tick 时不允许替不在场的人决定
     if action == "lead":
-        if not co_located:
+        if not co_located or not allow_lead:
             return None
         return _do_lead(db, conv_id, decision, yuxia_loc, now_minutes)
 

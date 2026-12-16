@@ -9,7 +9,7 @@ import core.clock as clock
 import core.locations as locations
 from core.auth import require_auth, ensure_conversation_owner
 from core.database import ChatDB
-from services import life
+from services import life, life_merge
 from services.time_keeper import init_clock
 
 history_bp = Blueprint("history", __name__)
@@ -97,6 +97,57 @@ def delete_conversations():
         deleted.append(conv_id)
     return jsonify({"success": True, "deleted": len(deleted),
                     "deleted_ids": deleted, "skipped": len(skipped)})
+
+
+MAX_MERGE_SOURCES = 100
+
+
+@history_bp.route("/api/history/merge", methods=["POST"])
+@require_auth
+def merge_history():
+    """把选中的旧会话合并进当前这段生活（v9.0：单一时间线）。
+
+    默认 source_ids 不传 = 把该用户除目标外的所有会话都合并进来；
+    默认 delete_sources=true（合并后旧会话删除）；传 false 只复制不删。
+    返回合并后的统计与新的 max_message_id（客户端可据此重置通知游标）。
+    """
+    data = request.get_json(silent=True) or {}
+    target_id = str(data.get("target_id") or "").strip()
+    if not target_id:
+        return jsonify({"error": "缺少 target_id"}), 400
+    denied = ensure_conversation_owner(db, target_id, request.user_id)
+    if denied:
+        return denied
+    raw_sources = data.get("source_ids")
+    if raw_sources is None:
+        raw_sources = [c["id"] for c in db.get_conversations(request.user_id)
+                       if c["id"] != target_id]
+    if not isinstance(raw_sources, list):
+        return jsonify({"error": "source_ids 必须是数组"}), 400
+    source_ids = []
+    for sid in raw_sources:
+        sid = str(sid or "").strip()
+        if sid and sid != target_id and sid not in source_ids:
+            source_ids.append(sid)
+        if len(source_ids) >= MAX_MERGE_SOURCES:
+            break
+    if not source_ids:
+        return jsonify({"error": "没有可合并的旧会话"}), 400
+    for sid in source_ids:
+        denied = ensure_conversation_owner(db, sid, request.user_id)
+        if denied:
+            return jsonify({"error": "有旧会话不存在或无权访问"}), 404
+    delete_sources = bool(data.get("delete_sources", True))
+    try:
+        result = life_merge.merge(db, target_id, source_ids,
+                                  delete_sources=delete_sources,
+                                  user_id=request.user_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        print(f"[合并生活] 失败: {e}")
+        return jsonify({"error": "合并失败，请稍后再试"}), 500
+    return jsonify({"success": True, **result})
 
 
 @history_bp.route("/api/history/new", methods=["POST"])
