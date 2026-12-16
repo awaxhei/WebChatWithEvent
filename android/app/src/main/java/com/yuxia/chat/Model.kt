@@ -41,14 +41,17 @@ data class LifeThread(val text: String, val status: String = "open")
 
 data class LifeNotes(
     val facts: List<String> = emptyList(),
+    val self: List<String> = emptyList(),
     val threads: List<LifeThread> = emptyList(),
     val moments: List<String> = emptyList(),
+    val tensions: List<String> = emptyList(),
 ) {
     val openThreads: List<String>
         get() = threads.filter { it.status != "done" && it.status != "completed" }.map { it.text }
 
     val isEmpty: Boolean
-        get() = facts.isEmpty() && openThreads.isEmpty() && moments.isEmpty()
+        get() = facts.isEmpty() && self.isEmpty() && openThreads.isEmpty()
+            && moments.isEmpty() && tensions.isEmpty()
 }
 
 /** 聊天里的一行 */
@@ -315,7 +318,13 @@ object Model {
                 }
             }
         }
-        return LifeNotes(facts = strings("facts"), threads = threads, moments = strings("moments"))
+        return LifeNotes(
+            facts = strings("facts"),
+            self = strings("self"),
+            threads = threads,
+            moments = strings("moments"),
+            tensions = strings("tensions"),
+        )
     }
 
     /** /api/events 或 /api/history 里的近况数组 */

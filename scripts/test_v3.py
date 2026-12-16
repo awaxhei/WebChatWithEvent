@@ -558,6 +558,7 @@ def test_migration():
                 "SELECT COUNT(*) FROM conversations"
                 " WHERE (life_start_date IS NULL OR life_start_date='')"
                 "   AND created_at IS NOT NULL AND created_at<>''").fetchone()[0]
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
         finally:
             conn.close()
 
@@ -571,6 +572,13 @@ def test_migration():
         check("v20 新增生活起始日/日程时段字段",
               "life_start_date" in cols and "schedule_sync_key" in cols)
         check("v20 老会话生活起始日已回填", missing_dates == 0, str(missing_dates))
+        check("v21 用户版本已到 21", user_version >= 21, str(user_version))
+        conv21 = db.create_conversation(1)
+        db.add_life_note(conv21, "self", "下周一要交数据库作业", importance=7)
+        db.add_life_note(conv21, "tension", "昨晚那句话还没过去", importance=8)
+        check("v21 新记忆类型 self/tension 可写入",
+              db.count_life_notes(conv21, "self") == 1
+              and db.count_life_notes(conv21, "tension", "open") == 1)
 
         convs = db.get_conversations(1)
         check("旧会话数据仍在", len(convs) >= 1)

@@ -41,7 +41,7 @@ from config import (                         # noqa: E402
     IDLE_POLL_SECONDS, CHARACTER_DESC_ENABLED, SCENE_WATCHER_ENABLED,
     CONTEXT_WRITER_ENABLED, EVENT_AUTO_SUMMARY_ENABLED,
     RANDOM_EVENT_BASE_PROB, RANDOM_EVENT_COOLDOWN_MINUTES,
-    LIFE_NOTES_MAX_FACTS,
+    LIFE_NOTES_MAX_FACTS, LIFE_NOTES_MAX_SELF, LIFE_NOTES_MAX_TENSIONS,
 )
 
 FAILED = []
@@ -136,8 +136,11 @@ def main():
         app_db.add_message(conv, role, text, channel="chat")
     payload = {
         "facts": ["青梅下周三下午三点在科技园面试", "青梅不吃香菜"],
+        "self": ["尤夏下周一要交数据库作业"],
         "threads": ["周末买洗衣液"],
         "done": [],
+        "tensions": ["昨晚青梅忘了约定，她还有点在意"],
+        "resolved": [],
         "moments": ["面试前她有点紧张"],
     }
     llm = StubLLM(life_payload=payload)
@@ -146,36 +149,60 @@ def main():
     check("事实落库", app_db.count_life_notes(conv, "fact") == 2)
     check("约定落库且是 open", app_db.count_life_notes(conv, "thread", "open") == 1)
     check("片段落库", app_db.count_life_notes(conv, "moment") == 1)
+    check("她自己的事落库", added and added.get("self") == ["尤夏下周一要交数据库作业"]
+          and app_db.count_life_notes(conv, "self") == 1, str(added))
+    check("没过去的事落库且 open",
+          added and added.get("tensions") == ["昨晚青梅忘了约定，她还有点在意"]
+          and app_db.count_life_notes(conv, "tension", "open") == 1, str(added))
 
     # 同样的内容再来一次：不重复记
     added2 = life.extract(app_db, conv, llm, 610, force=True)
-    check("重复的事实/约定/片段不再记", added2 is None,
+    check("重复的事实/约定/片段/self/tension 不再记", added2 is None,
           str(added2))
     check("事实数量没涨", app_db.count_life_notes(conv, "fact") == 2)
 
-    # 约定完成 + 新增事实
+    # 约定完成、情绪说开 + 新增事实
     llm2 = StubLLM(life_payload={
         "facts": ["青梅下周三下午三点在科技园面试"],   # 旧事实，不重复
+        "self": [],
         "threads": [],
         "done": ["周末买洗衣液"],
+        "tensions": [],
+        "resolved": ["昨晚青梅忘了约定，她还有点在意"],
         "moments": [],
     })
     added3 = life.extract(app_db, conv, llm2, 700, force=True)
     check("done 把约定关掉", added3 and added3["done"] == ["周末买洗衣液"], str(added3))
+    check("resolved 把没过去的事关掉",
+          added3 and added3["resolved"] == ["昨晚青梅忘了约定，她还有点在意"],
+          str(added3))
     check("约定状态变成 done",
           any(n["status"] == "done" for n in app_db.get_life_notes(conv, "thread")))
+    check("情绪的 tension 状态变成 done",
+          any(n["status"] == "done" for n in app_db.get_life_notes(conv, "tension")))
     block = life.life_block(app_db, conv)
     check("主提示块含事实", "科技园面试" in block and "不吃香菜" in block, block[:200])
+    check("主提示块含她自己最近的事", "你自己最近：尤夏下周一要交数据库作业" in block,
+          block[:300])
     check("主提示块含片段", "面试前她有点紧张" in block, block[:200])
     check("已完成的约定不再挂在「还没做完」", "周末买洗衣液" not in block, block[:300])
+    check("说开的情绪不再挂在「心里还搁着」", "昨晚青梅忘了约定" not in block,
+          block[:300])
     payload_notes = life.notes_payload(app_db, conv)
-    check("记忆接口给出事实/约定/片段",
-          len(payload_notes["facts"]) == 2 and len(payload_notes["moments"]) == 1,
+    check("记忆接口给出事实/约定/片段/self/tension",
+          len(payload_notes["facts"]) == 2 and len(payload_notes["moments"]) == 1
+          and payload_notes["self"] == ["尤夏下周一要交数据库作业"]
+          and payload_notes["tensions"] == [],
           str(payload_notes))
+    check("记忆容量配置齐全",
+          LIFE_NOTES_MAX_SELF == 8 and LIFE_NOTES_MAX_TENSIONS == 4,
+          f"{LIFE_NOTES_MAX_SELF}/{LIFE_NOTES_MAX_TENSIONS}")
 
     # 注入主对话：她这一轮能读到【我们之间】
     conv_mem = new_conv(user)
     app_db.add_life_note(conv_mem, "fact", "青梅怕冷，冬天手总是凉的", importance=7)
+    app_db.add_life_note(conv_mem, "self", "尤夏下周一要交数据库作业", importance=7)
+    app_db.add_life_note(conv_mem, "tension", "昨晚那句玩笑她还没完全缓过来", importance=8)
     app_db.add_life_note(conv_mem, "thread", "周六去超市买洗衣液", importance=7)
     chat_llm = StubLLM()
     chat_mod.deepseek = chat_llm
@@ -187,6 +214,12 @@ def main():
     check("主对话提示词里带【我们之间】", "【我们之间】" in chat_llm.stream_prompt,
           chat_llm.stream_prompt[-600:])
     check("主对话能看到青梅怕冷", "青梅怕冷" in chat_llm.stream_prompt)
+    check("主对话能看到她自己的事", "你自己最近：尤夏下周一要交数据库作业" in chat_llm.stream_prompt,
+          chat_llm.stream_prompt[-800:])
+    check("主对话能看到没过去的事",
+          "心里还搁着：昨晚那句玩笑她还没完全缓过来" in chat_llm.stream_prompt
+          and "不用装作没事" in chat_llm.stream_prompt,
+          chat_llm.stream_prompt[-800:])
     check("主对话能看到还没做完的事", "周六去超市买洗衣液" in chat_llm.stream_prompt)
 
     # 旧的心理点评（reflection）不再当成「记得的事」喂给主对话
@@ -207,6 +240,8 @@ def main():
                    source="declared")
     app_db.set_prop(src, "公寓客厅", "马克杯", "窗台上")
     app_db.add_life_note(src, "fact", "青梅怕冷", importance=7)
+    app_db.add_life_note(src, "self", "尤夏下周一要交数据库作业", importance=7)
+    app_db.add_life_note(src, "tension", "昨晚那句玩笑还没完全过去", importance=8)
     app_db.add_life_note(src, "thread", "周六去超市", importance=7)
     app_db.add_event(src, "milestone", "旧剧情里程碑", "AI 的解读", "completed",
                      story_time="第一天 07:00")
@@ -237,6 +272,12 @@ def main():
                               for n in app_db.get_life_notes(new_id, "fact")))
     check("约定继承", any(n["text"] == "周六去超市"
                           for n in app_db.get_life_notes(new_id, "thread")))
+    check("她自己的事与没过去的事也继承",
+          any(n["text"] == "尤夏下周一要交数据库作业"
+              for n in app_db.get_life_notes(new_id, "self"))
+          and any(n["text"] == "昨晚那句玩笑还没完全过去"
+                  and n["status"] == "open"
+                  for n in app_db.get_life_notes(new_id, "tension")))
     check("接触程度继承", app_db.get_contact_level(new_id)[0] == 2)
     check("时钟接着走", app_db.get_story_minutes(new_id) >= 620,
           str(app_db.get_story_minutes(new_id)))

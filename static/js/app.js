@@ -1548,11 +1548,14 @@ class EventPanel {
     renderLifeNotes(notes) {
         if (!this.lifeNotesEl) return;
         const facts = (notes && Array.isArray(notes.facts) ? notes.facts : []).filter(Boolean);
+        const selfNotes = (notes && Array.isArray(notes.self) ? notes.self : []).filter(Boolean);
+        const tensions = (notes && Array.isArray(notes.tensions) ? notes.tensions : []).filter(Boolean);
         const threads = (notes && Array.isArray(notes.threads) ? notes.threads : [])
             .filter(t => t && t.text && t.status !== 'done' && t.status !== 'completed')
             .map(t => t.text);
         const moments = (notes && Array.isArray(notes.moments) ? notes.moments : []).filter(Boolean);
-        const hasAny = facts.length > 0 || threads.length > 0 || moments.length > 0;
+        const hasAny = facts.length > 0 || selfNotes.length > 0 || tensions.length > 0
+            || threads.length > 0 || moments.length > 0;
         this._hasLifeNotes = hasAny;
         if (!hasAny) {
             this.lifeNotesEl.style.display = 'none';
@@ -1564,6 +1567,8 @@ class EventPanel {
               `<ul class="life-note-list">${items.map(t => `<li>${this._e(t)}</li>`).join('')}</ul></div>`
             : '';
         this.lifeNotesEl.innerHTML = '<div class="life-notes-title">她记着的事</div>' +
+            group('心里还搁着的事', tensions) +
+            group('她自己的事', selfNotes) +
             group('说好的，还没做完', threads) +
             group('她记得的你', facts) +
             group('最近的小事', moments);

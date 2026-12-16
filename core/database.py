@@ -101,13 +101,14 @@ class ChatDB:
                 );
 
                 -- v19：生活记忆（关于青梅的事实 / 还没做完的事 / 值得留下的片段）
+                -- v21：新增 self（尤夏自己的事）与 tension（还没过去的事）
                 -- 和 memories 的区别：memories 是逐条对话流水，life_notes 是提炼过、
                 -- 之后还会用到的「你们之间」的事；对话主模型读的是这一张表。
                 CREATE TABLE IF NOT EXISTS life_notes (
                     id              INTEGER PRIMARY KEY AUTOINCREMENT,
                     conversation_id TEXT NOT NULL,
                     kind            TEXT NOT NULL DEFAULT 'fact'
-                                    CHECK(kind IN ('fact','thread','moment')),
+                                    CHECK(kind IN ('fact','thread','moment','self','tension')),
                     text            TEXT NOT NULL,
                     status          TEXT NOT NULL DEFAULT 'open'
                                     CHECK(status IN ('open','done')),
@@ -351,6 +352,39 @@ class ChatDB:
                     conn.execute("PRAGMA user_version=20")
             except Exception:
                 pass
+            # v21：生活记忆新增 self / tension 两类。SQLite 改不了 CHECK，只能重建表；
+            # 旧数据原样搬过去（包括 id、状态、时间），新库也会走一遍（表为空，无影响）。
+            try:
+                if version < 21:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS life_notes_v21 ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                        " conversation_id TEXT NOT NULL,"
+                        " kind TEXT NOT NULL DEFAULT 'fact'"
+                        "  CHECK(kind IN ('fact','thread','moment','self','tension')),"
+                        " text TEXT NOT NULL,"
+                        " status TEXT NOT NULL DEFAULT 'open'"
+                        "  CHECK(status IN ('open','done')),"
+                        " importance INTEGER DEFAULT 6,"
+                        " story_minutes INTEGER DEFAULT 0,"
+                        " created_at TEXT DEFAULT (datetime('now','localtime')),"
+                        " updated_at TEXT DEFAULT (datetime('now','localtime')),"
+                        " FOREIGN KEY (conversation_id) REFERENCES conversations(id)"
+                        "  ON DELETE CASCADE)")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO life_notes_v21"
+                        " (id, conversation_id, kind, text, status, importance,"
+                        "  story_minutes, created_at, updated_at)"
+                        " SELECT id, conversation_id, kind, text, status, importance,"
+                        "  story_minutes, created_at, updated_at FROM life_notes")
+                    conn.execute("DROP TABLE life_notes")
+                    conn.execute("ALTER TABLE life_notes_v21 RENAME TO life_notes")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_life_notes_conv"
+                        " ON life_notes(conversation_id, kind, status)")
+                    conn.execute("PRAGMA user_version=21")
+            except Exception as e:
+                print(f"[迁移] v21 life_notes 重建跳过: {e}")
 
             # v7：早期自主行动事件没有 tier 标记，按"misc + completed"回填成 self，
             # 否则她自己的动作会被当成"世界发生的事"喂回给她（AI C 产出的 misc 都是 active）

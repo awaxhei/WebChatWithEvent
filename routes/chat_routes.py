@@ -1911,13 +1911,17 @@ def export_conversation(conv_id):
                 lines.append(f"[{ev.get('story_time') or '—'}] [{ev.get('event_type')}] "
                              f"{ev.get('title')}：{ev.get('description')}")
         notes = life.notes_payload(db, conv_id)
-        if notes.get("facts") or notes.get("threads") or notes.get("moments"):
+        if any(notes.get(k) for k in ("facts", "self", "threads", "moments", "tensions")):
             lines += ["", "── 她记得的事 ──"]
+            for text in notes.get("self") or []:
+                lines.append(f"尤夏自己：{text}")
             for text in notes.get("facts") or []:
                 lines.append(f"青梅：{text}")
             for item in notes.get("threads") or []:
                 flag = "（已做完）" if item.get("status") == "done" else ""
                 lines.append(f"还没做完：{item.get('text')}{flag}")
+            for text in notes.get("tensions") or []:
+                lines.append(f"心里还搁着：{text}")
             for text in notes.get("moments") or []:
                 lines.append(f"片段：{text}")
         try:

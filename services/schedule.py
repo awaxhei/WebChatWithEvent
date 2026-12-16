@@ -142,10 +142,15 @@ def _generate(db, conv_id, day, deepseek, api_key=None):
         import services.life as life_mod
         notes = life_mod.notes_payload(db, conv_id)
         facts, threads = notes.get("facts") or [], notes.get("threads") or []
+        self_notes = notes.get("self") or []
         open_threads = [t.get("text") for t in threads if t.get("status") == "open"]
         if facts or open_threads:
             info.append("【你们之间】")
             for t in (open_threads + facts)[:6]:
+                info.append(f"- {t}")
+        if self_notes:
+            info.append("【尤夏自己的事】")
+            for t in self_notes[:4]:
                 info.append(f"- {t}")
     except Exception:
         pass
