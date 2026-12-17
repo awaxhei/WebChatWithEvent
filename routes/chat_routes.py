@@ -31,8 +31,8 @@ from core.auth import require_auth, ensure_conversation_owner, request_api_key
 from core.database import ChatDB
 from core.deepseek_client import DeepSeekClient
 from services import (
-    autonomy, checkpoint, entities, intimacy, life, life_tick, npc, offline,
-    schedule, time_keeper, world_context, world_recorder, state_engine,
+    autonomy, checkpoint, entities, intimacy, life, life_engine, life_tick, npc,
+    offline, schedule, time_keeper, world_context, world_recorder, state_engine,
 )
 from services.event_engine import _run_random_event, should_run_random_event
 from config import (
@@ -678,6 +678,17 @@ def chat():
     except Exception as e:
         print(f"[生活轨道] 同步跳过: {e}")
 
+    # v10.0：先把她今天已经到点的日计划事项兑现成事件（规则，不调模型），
+    # 让她回来时接得上自己今天做过的事，也让离线结算看到已经记下的事。
+    # 「安静一会儿」期间不推进她的日子，只正常回话。
+    try:
+        if not db.is_paused(conv_id):
+            life_now = time_keeper.init_clock(db, conv_id)
+            life_engine.advance(db, conv_id, life_now, deepseek=None,
+                                allow_llm=False, close=False, ensure_schedule=False)
+    except Exception as e:
+        print(f"[生活值守] 回话前兑现跳过: {e}")
+
     # 你离开的这段时间她也在过日子：先结算，再回你这句话
     try:
         offline_now = time_keeper.init_clock(db, conv_id)
@@ -814,6 +825,8 @@ def chat():
                    "不要用纯文本回应。没有要写的字段就别写，不必为了填格式凑动作。")
     # 世界块放在最前面：她得先知道刚刚出了什么事，才谈得上回应
     world = world_context.world_block(db, conv_id, now_minutes, events_limit=6)
+    # 她自己最近做过的事（日计划兑现 / 离线 / 自主行动）：让她接得上自己的日子
+    self_did = world_context.recent_self_events_block(db, conv_id, now_minutes)
     # 人在哪儿是每轮的实时事实：玩家在界面上换场景不会说话
     place = world_context.place_block(db, conv_id, yuxia_loc, player_loc)
     # 你们之间：她记得的事（青梅是什么样的人、说好了什么、哪些片段值得留）
@@ -844,9 +857,10 @@ def chat():
                     "它不是每条消息的开头，真的在权衡的时候偶尔漏一次就够。")
     # 她的动作不单独成块：它作为一条 action 消息在历史时间线里（见 _context_window），
     # 两个模型读同一份历史，就不必在提示词里再强调一遍。
-    blocks = "\n\n".join(b for b in (world, place, life_here, scene_here, schedule_here,
-                                     plan_here, props_here, npcs_here, contacts_here,
-                                     state_block, contact_block, tic_hint) if b)
+    blocks = "\n\n".join(b for b in (world, self_did, place, life_here, scene_here,
+                                     schedule_here, plan_here, props_here, npcs_here,
+                                     contacts_here, state_block, contact_block,
+                                     tic_hint) if b)
     system_prompt = f"{CHAT_PROMPT}\n\n"
     if blocks:
         system_prompt += f"{blocks}\n\n"
@@ -1606,6 +1620,15 @@ def idle(conv_id):
             db.touch_last_seen(conv_id)
     except Exception as e:
         print(f"[离线] 后台结算跳过: {e}")
+    # v10.0：结算完再让她的日计划事项到点兑现、过完的日子收尾，
+    # 这样「今天/昨天」的小结能包含离线期间她发过的消息与发生的事。
+    try:
+        can_llm = bool(api_key or getattr(deepseek, "api_key", "")
+                       or getattr(deepseek, "_default_api_key", ""))
+        life_engine.advance(db, conv_id, now, deepseek=deepseek, api_key=api_key,
+                            allow_llm=can_llm, ensure_schedule=True)
+    except Exception as e:
+        print(f"[生活值守] idle 推进跳过: {e}")
     # 事件带来的状态（忙碌/感冒/发烧）会自然过期；到点睡、天亮迷糊也在这里对齐
     state_engine.expire(db, conv_id, now)
     state_engine.apply_rules(db, conv_id, now)
@@ -2019,8 +2042,11 @@ def export_conversation(conv_id):
                 lines.append(f"[{ev.get('story_time') or '—'}] [{ev.get('event_type')}] "
                              f"{ev.get('title')}：{ev.get('description')}")
         notes = life.notes_payload(db, conv_id)
-        if any(notes.get(k) for k in ("facts", "self", "threads", "moments", "tensions")):
+        if any(notes.get(k) for k in ("facts", "self", "threads", "moments",
+                                      "tensions", "days")):
             lines += ["", "── 她记得的事 ──"]
+            for text in notes.get("days") or []:
+                lines.append(f"日子：{text}")
             for text in notes.get("self") or []:
                 lines.append(f"尤夏自己：{text}")
             for text in notes.get("facts") or []:

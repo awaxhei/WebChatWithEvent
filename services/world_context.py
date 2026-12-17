@@ -90,6 +90,63 @@ def _strip_third_person(text):
     return t
 
 
+def recent_self_events_block(db, conv_id, now_minutes=None, limit=4, max_days=2):
+    """她自己最近做过的事（v10.0）：日计划兑现、离线、自主行动留下的 self 事件。
+
+    9.0 的主提示把 tier=self 一律过滤掉，于是她昨天取了快递、上了课，
+    只要没发消息，回来时自己未必接得上。这里单独给一小段，明确是「你自己做过的事」，
+    和「世界发生的事」区分开；最近的自主行动流水里已经有的不重复。
+    """
+    try:
+        events = db.get_life_events(conv_id, limit=max(12, limit * 6))
+    except Exception:
+        return ""
+    cutoff_day = None
+    if now_minutes is not None:
+        cutoff_day = int(now_minutes) // 1440 - max(0, int(max_days) - 1)
+    tail_texts = []
+    try:
+        for t in db.get_autonomy_tail(conv_id):
+            text = (t.get("text") or "").strip()
+            if text:
+                tail_texts.append(text)
+    except Exception:
+        pass
+    try:
+        life_start = db.get_life_start_date(conv_id)
+    except Exception:
+        life_start = ""
+    rows = []
+    for e in events:
+        if (e.get("tier") or "") != SELF_TIER:
+            continue
+        if (e.get("event_type") or "") == "scene_change":
+            continue
+        sm = clock.parse_display_time(e.get("story_time") or "")
+        if cutoff_day is not None and sm is not None and sm // 1440 < cutoff_day:
+            continue
+        title = (e.get("title") or "").strip()
+        desc = (e.get("description") or "").strip()
+        body = f"{title}：{desc}" if desc and desc != title else title
+        if not body:
+            continue
+        if any(t and (t in body or body in t) for t in tail_texts):
+            continue
+        age = _age_label(e, now_minutes)
+        when = ""
+        if age:
+            when = age + "｜"
+        elif sm is not None:
+            when = f"{clock.day_label(sm, life_start)} {sm % 1440 // 60:02d}:{sm % 60:02d}｜"
+        rows.append((sm if sm is not None else 0, f"- {when}{body}"))
+    if not rows:
+        return ""
+    rows.sort(key=lambda x: x[0])
+    lines = ["【你最近自己做过的事】（你记得；不用刻意复述，合适的时候自然会提到）"]
+    lines += [r[1] for r in rows[-max(1, int(limit)):]]
+    return "\n".join(lines)
+
+
 def activity_line(db, conv_id, now_minutes=None):
     """她此刻在做什么；跨时段（超过 180 分钟）就当已经做完了"""
     try:
@@ -173,7 +230,7 @@ def scene_line(db, conv_id, location, now_minutes):
 
 
 __all__ = [
-    "recent_events_block", "activity_line", "recent_activity_block",
-    "world_block", "time_line", "place_block", "scene_line",
-    "CHARACTER_NAME", "SELF_TIER",
+    "recent_events_block", "recent_self_events_block", "activity_line",
+    "recent_activity_block", "world_block", "time_line", "place_block",
+    "scene_line", "CHARACTER_NAME", "SELF_TIER",
 ]

@@ -18,7 +18,7 @@ import re
 import threading
 
 import core.clock as clock
-from config import SCHEDULE_MAX_TOKENS, SCHEDULE_PROMPT
+from config import SCHEDULE_MAX_TOKENS, SCHEDULE_PROMPT, LIFE_ITEMS_MAX
 
 # 兜底模板：模型还没生成、或生成失败时用
 # 起床排在 7:30 之后：早上七点她当然还在被窝里（她自己也这么说过）
@@ -98,6 +98,131 @@ def _norm_blocks(raw):
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
+# v10.0：日计划小事允许留下的状态（睡眠/清醒不由小事写，免得和日程打架）
+_EFFECT_STATES = ("迷糊", "兴奋", "饥饿", "饱腹", "忙碌", "感冒", "发烧")
+
+
+def _parse_at(value):
+    """把 at 解析成当天分钟数：支持 960 或 "16:00"；非法返回 None"""
+    if isinstance(value, str):
+        m = re.match(r"^\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*$", value)
+        if m:
+            h, mm = int(m.group(1)), int(m.group(2))
+            if 0 <= h <= 23 and 0 <= mm <= 59:
+                return h * 60 + mm
+            return None
+        try:
+            value = int(value.strip())
+        except (TypeError, ValueError):
+            return None
+    try:
+        at = int(value)
+    except (TypeError, ValueError):
+        return None
+    return at if 0 <= at < 24 * 60 else None
+
+
+def _norm_effect(raw):
+    """日计划小事的后果：道具 / 状态 / 完成 / 新约定；多余字段丢弃"""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    prop = raw.get("道具")
+    if isinstance(prop, dict):
+        name = str(prop.get("名字") or prop.get("name") or "").strip()[:16]
+        if name:
+            p = {"名字": name}
+            where = str(prop.get("在哪") or prop.get("location") or "").strip()[:20]
+            state = str(prop.get("状态") or prop.get("state") or "").strip()[:40]
+            cq = str(prop.get("后果") or prop.get("consequence") or "").strip()[:60]
+            if where:
+                p["在哪"] = where
+            if state:
+                p["状态"] = state
+            if cq:
+                p["后果"] = cq
+            out["道具"] = p
+    state = str(raw.get("状态") or "").strip()
+    if state in _EFFECT_STATES:
+        out["状态"] = state
+    for key in ("完成", "新约定"):
+        text = str(raw.get(key) or "").strip()[:60]
+        if text:
+            out[key] = text
+    return out
+
+
+def _norm_items(raw, yuxia_blocks):
+    """把模型排的日计划小事洗成统一结构：0–2 件，不能落在睡觉时段。"""
+    if not isinstance(raw, list):
+        return []
+    out, seen = [], set()
+    for item in raw:
+        if len(out) >= int(LIFE_ITEMS_MAX):
+            break
+        if not isinstance(item, dict):
+            continue
+        at = _parse_at(item.get("at"))
+        if at is None:
+            continue
+        title = str(item.get("title") or "").strip()[:24]
+        if not title:
+            continue
+        # 睡觉时段不排小事：她已经睡着了，不该「在梦里取快递」
+        sleep = False
+        loc = ""
+        for b in yuxia_blocks or []:
+            try:
+                if int(b.get("start", -1)) <= at < int(b.get("end", -1)):
+                    sleep = (b.get("reply") or "") == "asleep"
+                    loc = str(b.get("location") or "")
+                    break
+            except Exception:
+                continue
+        if sleep:
+            continue
+        key = (at, title)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "at": int(at),
+            "title": title,
+            "description": str(item.get("description") or "").strip()[:120],
+            "location": str(item.get("location") or loc or "").strip()[:20],
+            "effect": _norm_effect(item.get("effect")),
+        })
+    out.sort(key=lambda x: x["at"])
+    return out
+
+
+def sync_day_items(db, conv_id, day, payload=None):
+    """把已缓存日程里的 items 同步进 day_items（新库/老数据/补生成后都走这里）。
+
+    返回写入条数；当天已有 day_items（含已兑现的）时不重复写，避免已发生的事再演一遍。
+    """
+    try:
+        if payload is None:
+            payload = db.get_day_schedule(conv_id, day)
+        data = json.loads(payload or "{}")
+    except Exception:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    try:
+        if db.count_day_items(conv_id, day) > 0:
+            return 0
+    except Exception:
+        pass
+    items = _norm_items(data.get("items"), data.get("yuxia") or [])
+    if not items:
+        return 0
+    try:
+        return db.replace_day_items(conv_id, int(day), items)
+    except Exception as e:
+        print(f"[日计划] 落库失败: {e}")
+        return 0
+
 
 def _parse(raw):
     """模型给的日程 JSON：容忍代码块围栏和前后多余文字"""
@@ -137,6 +262,11 @@ def _generate(db, conv_id, day, deepseek, api_key=None):
         f"【故事日】第 {day + 1} 天",
         f"【真实日期】{target.isoformat()}（周{'一二三四五六日'[target.weekday()]}）",
     ]
+    # v10.0：当天才第一次排班时（比如晚上才打开），今天已经过去的时间不该再排小事
+    now_dt = datetime.datetime.now()
+    if target == now_dt.date():
+        info.append(f"【此刻】{now_dt.hour:02d}:{now_dt.minute:02d}"
+                    "（今天已经过去的时间点不要再排 items；太晚就只排 0 件）")
     # 你们之间记着的事（面试、约定、还没做完的事）比旧的事件解读更值得排进日程
     try:
         import services.life as life_mod
@@ -184,11 +314,18 @@ def _generate(db, conv_id, day, deepseek, api_key=None):
     if len(yuxia) < 4:
         print(f"[日程] 时段太少（{len(yuxia)} 段），退回兜底模板")
         return None
-    payload = {"yuxia": yuxia, "qingmei": qingmei or _fallback("qingmei")}
+    items = _norm_items(data.get("items"), yuxia)
+    payload = {"yuxia": yuxia, "qingmei": qingmei or _fallback("qingmei"),
+               "items": items}
     try:
         db.set_day_schedule(conv_id, day, json.dumps(payload, ensure_ascii=False))
     except Exception as e:
         print(f"[日程] 落库失败: {e}")
+    if items:
+        try:
+            db.replace_day_items(conv_id, day, items)
+        except Exception as e:
+            print(f"[日计划] 落库失败: {e}")
     return payload
 
 

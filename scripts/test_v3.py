@@ -593,6 +593,23 @@ def test_migration():
                             intensity=1)
         tn = db.get_life_notes(conv21, "tension", "open")[0]
         check("v22 心结强度可更新", int(tn.get("intensity") or 0) == 1, str(tn))
+        check("v23 用户版本已到 23", user_version >= 23, str(user_version))
+        check("v23 day_items 表已创建", "day_items" in tables, str(sorted(tables)))
+        day_note_id = db.upsert_day_note(conv21, 0, "上午上课，下午取了快递。", keep=14)
+        day_notes = db.get_day_notes(conv21)
+        check("v23 life_notes 可写 day 类型（日子）",
+              bool(day_note_id) and len(day_notes) == 1
+              and day_notes[0]["kind"] == "day"
+              and "取了快递" in day_notes[0]["text"], str(day_notes))
+        db.replace_day_items(conv21, 0, [{
+            "at": 960, "title": "取快递", "description": "去快递点取箱子。",
+            "location": "公寓客厅", "effect": {"道具": {"名字": "快递箱"}},
+        }])
+        pending_items = db.get_day_items(conv21, day=0)
+        check("v23 日计划小事可落库",
+              len(pending_items) == 1
+              and pending_items[0]["at_minutes"] == 960
+              and pending_items[0]["status"] == "planned", str(pending_items))
 
         convs = db.get_conversations(1)
         check("旧会话数据仍在", len(convs) >= 1)

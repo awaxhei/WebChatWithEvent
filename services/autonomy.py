@@ -380,6 +380,9 @@ def _build_prompt(db, conv_id, now_minutes, context_brief, yuxia_loc,
     events = world_context.recent_events_block(db, conv_id, limit=6, now_minutes=now_minutes)
     if events:
         parts.append(events)
+    self_did = world_context.recent_self_events_block(db, conv_id, now_minutes)
+    if self_did:
+        parts.append(self_did)
 
     activity = world_context.activity_line(db, conv_id, now_minutes)
     if activity:

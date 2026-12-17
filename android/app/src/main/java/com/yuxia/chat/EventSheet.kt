@@ -175,6 +175,7 @@ private fun LifeNotesBlock(notes: LifeNotes) {
             )
             LifeNoteGroup("心里还搁着的事", notes.tensions)
             LifeNoteGroup("她自己的事", notes.self)
+            LifeNoteGroup("最近的日子", notes.days)
             LifeNoteGroup("说好的，还没做完", notes.openThreads)
             LifeNoteGroup("她记得的你", notes.facts)
             LifeNoteGroup("最近的小事", notes.moments)

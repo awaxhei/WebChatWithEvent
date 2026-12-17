@@ -42,6 +42,7 @@ data class LifeThread(val text: String, val status: String = "open")
 data class LifeNotes(
     val facts: List<String> = emptyList(),
     val self: List<String> = emptyList(),
+    val days: List<String> = emptyList(),
     val threads: List<LifeThread> = emptyList(),
     val moments: List<String> = emptyList(),
     val tensions: List<String> = emptyList(),
@@ -50,7 +51,7 @@ data class LifeNotes(
         get() = threads.filter { it.status != "done" && it.status != "completed" }.map { it.text }
 
     val isEmpty: Boolean
-        get() = facts.isEmpty() && self.isEmpty() && openThreads.isEmpty()
+        get() = facts.isEmpty() && self.isEmpty() && days.isEmpty() && openThreads.isEmpty()
             && moments.isEmpty() && tensions.isEmpty()
 }
 
@@ -321,6 +322,7 @@ object Model {
         return LifeNotes(
             facts = strings("facts"),
             self = strings("self"),
+            days = strings("days"),
             threads = threads,
             moments = strings("moments"),
             tensions = strings("tensions"),

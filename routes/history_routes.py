@@ -3,17 +3,18 @@
 """
 import time
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app
 
 import core.clock as clock
 import core.locations as locations
-from core.auth import require_auth, ensure_conversation_owner
+from core.auth import require_auth, ensure_conversation_owner, request_api_key
 from core.database import ChatDB
-from services import life, life_merge
+from services import life, life_engine, life_merge
 from services.time_keeper import init_clock
 
 history_bp = Blueprint("history", __name__)
 db = None  # 由外部注入
+deepseek = None  # 由外部注入（打开会话时收尾她过完的日子）
 
 
 @history_bp.route("/api/history", methods=["GET"])
@@ -31,11 +32,29 @@ def get_conversation(conv_id):
 
     # v19：打开历史不算「人回来了」——否则重开 App 时先 GET 历史就把 gap 清零，
     # 后面的离线结算永远不会触发。presence 由 /api/chat 与 /api/idle 维护。
+    now = init_clock(db, conv_id)
+    # v10.0：打开会话时先把到点的日计划兑现；过完的日子写成小结。
+    # 服务端一直在运行时后台早已收尾；这里主要照顾「服务端刚启动/刚回来」的情况。
+    # TESTING 下只兑现规则，不触发模型调用，保证测试夹具稳定。
+    try:
+        if not db.is_paused(conv_id):
+            testing = bool(current_app.config.get("TESTING"))
+            api_key = request_api_key()
+            if testing:
+                life_engine.advance(db, conv_id, now, deepseek=None, allow_llm=False,
+                                    close=False, ensure_schedule=False)
+            else:
+                can_llm = bool(api_key or getattr(deepseek, "api_key", "")
+                               or getattr(deepseek, "_default_api_key", ""))
+                life_engine.advance(db, conv_id, now, deepseek=deepseek,
+                                    api_key=api_key, allow_llm=can_llm,
+                                    ensure_schedule=True)
+    except Exception as e:
+        print(f"[生活值守] 打开会话时推进跳过: {e}")
     messages = db.get_messages(conv_id)
     atmo = db.get_atmosphere(conv_id, limit=100)
     # v19：近况面板只展示真实发生过的生活事件；旧的故事解读事件不再出现在这里
     events = db.get_life_events(conv_id, limit=50)
-    now = init_clock(db, conv_id)
     try:
         life_start = db.get_life_start_date(conv_id)
     except Exception:

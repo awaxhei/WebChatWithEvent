@@ -14,12 +14,14 @@
 import difflib
 import json
 import re
+from datetime import date
 
 import core.clock as clock
 from config import (
     LIFE_NOTES_ENABLED, LIFE_NOTES_EVERY_USER_MESSAGES, LIFE_NOTES_LOOKBACK_MESSAGES,
     LIFE_NOTES_MAX_FACTS, LIFE_NOTES_MAX_SELF, LIFE_NOTES_MAX_THREADS,
     LIFE_NOTES_MAX_MOMENTS, LIFE_NOTES_MAX_TENSIONS, LIFE_NOTES_PROMPT,
+    LIFE_DAYS_SHOW,
 )
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -312,6 +314,65 @@ def extract(db, conv_id, deepseek, now_minutes, api_key=None, force=False):
     return added if any(added.values()) else None
 
 
+def _day_when(day, now_day, start_date):
+    """日子记忆的标签：今天/昨天/前天，或真实日期；都带「12月16日 周三」。"""
+    d = clock.wall_date(int(day) * 1440, start_date)
+    date_label = ""
+    if d is not None:
+        date_label = f"{d.month}月{d.day}日 周{'一二三四五六日'[d.weekday()]}"
+    rel = {0: "今天", 1: "昨天", 2: "前天"}.get(int(now_day) - int(day), "")
+    if rel:
+        return f"{rel}（{date_label}）" if date_label else rel
+    return date_label or f"第{int(day) + 1}天"
+
+
+def _now_day(db, conv_id):
+    """当前是这段生活的第几天（按真实日期算；故事时钟跟随真实时间）"""
+    try:
+        start = db.get_life_start_date(conv_id)
+    except Exception:
+        start = ""
+    base = clock.wall_date(0, start)
+    if base is None:
+        return 0
+    return max(0, (date.today() - base).days)
+
+
+def days_payload(db, conv_id, now_minutes=None, limit=None):
+    """最近的日子：字符串列表，按时间倒序，每项形如「昨天（12月16日 周三）：……」。"""
+    if limit is None:
+        limit = LIFE_DAYS_SHOW
+    try:
+        rows = db.get_day_notes(conv_id, limit=max(int(limit), 1) + 4)
+    except Exception:
+        return []
+    if not rows:
+        return []
+    try:
+        start = db.get_life_start_date(conv_id)
+    except Exception:
+        start = ""
+    if now_minutes is not None:
+        now_day = int(now_minutes) // 1440
+    else:
+        now_day = _now_day(db, conv_id)
+    out = []
+    for n in rows:
+        try:
+            day = int(n.get("story_minutes") or 0) // 1440
+        except Exception:
+            day = 0
+        if day > now_day:
+            continue
+        text = (n.get("text") or "").strip()
+        if not text:
+            continue
+        out.append(f"{_day_when(day, now_day, start)}：{text}")
+        if len(out) >= int(limit):
+            break
+    return out
+
+
 def life_block(db, conv_id, limit_moments=4):
     """给对话主提示词的一小段【我们之间】；还没有生活记忆时退回旧的重要记忆。"""
     try:
@@ -322,9 +383,10 @@ def life_block(db, conv_id, limit_moments=4):
         moments = db.get_life_notes(conv_id, kind="moment", limit=limit_moments)
         tensions = db.get_life_notes(conv_id, kind="tension", status="open",
                                      limit=LIFE_NOTES_MAX_TENSIONS)
+        days = days_payload(db, conv_id)
     except Exception:
         return ""
-    if facts or threads or moments or self_notes or tensions:
+    if facts or threads or moments or self_notes or tensions or days:
         lines = ["【我们之间】（你都记得；不用刻意提起，合适的时候自然会想到。"
                  "「心里还搁着」的事没过去就不用装作没事：有点在意可以慢慢缓，"
                  "还在生气/真的伤到了就不会一两句就软下来；但对方认真道歉、把话说开了，"
@@ -335,6 +397,9 @@ def life_block(db, conv_id, limit_moments=4):
         lines += [f"- 青梅：{n['text']}" for n in reversed(facts)]
         lines += [f"- 说好的/还没做完：{n['text']}" for n in reversed(threads)]
         lines += [f"- 最近：{n['text']}" for n in reversed(moments)]
+        if days:
+            lines.append("【最近的日子】（你自己过的；记得就行，不用刻意复述）")
+            lines += [f"- {d}" for d in days]
         return "\n".join(lines)
     # 过渡期兜底：从旧记忆流里挑高重要度的（反思优先）
     try:
@@ -369,9 +434,10 @@ def notes_payload(db, conv_id):
         moments = db.get_life_notes(conv_id, kind="moment", limit=LIFE_NOTES_MAX_MOMENTS)
         tensions = db.get_life_notes(conv_id, kind="tension", status="open",
                                      limit=LIFE_NOTES_MAX_TENSIONS)
+        days = days_payload(db, conv_id)
     except Exception:
         return {"facts": [], "self": [], "threads": [], "moments": [], "tensions": [],
-                "tension_details": []}
+                "tension_details": [], "days": []}
     return {
         "facts": [n["text"] for n in reversed(facts)],
         "self": [n["text"] for n in reversed(self_notes)],
@@ -384,4 +450,6 @@ def notes_payload(db, conv_id):
         "tension_details": [{"text": n["text"],
                              "intensity": int(n.get("intensity") or 1)}
                             for n in reversed(tensions)],
+        # v10.0：最近的日子（按时间倒序；每项形如「昨天（12月16日 周三）：……」）
+        "days": days,
     }

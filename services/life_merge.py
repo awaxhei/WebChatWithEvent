@@ -20,7 +20,7 @@ import core.clock as clock
 import services.life as life
 from config import (
     LIFE_NOTES_MAX_FACTS, LIFE_NOTES_MAX_SELF, LIFE_NOTES_MAX_THREADS,
-    LIFE_NOTES_MAX_MOMENTS, LIFE_NOTES_MAX_TENSIONS,
+    LIFE_NOTES_MAX_MOMENTS, LIFE_NOTES_MAX_TENSIONS, LIFE_DAYS_KEEP,
 )
 
 _MAX_SOURCE = 100
@@ -186,6 +186,42 @@ def merge(db, target_id, source_ids, delete_sources=True, user_id=None):
             })
     merged_events.sort(key=lambda e: (e["_order"][2], e["_order"][0], e["_order"][1]))
 
+    # ── 日子（kind='day'）：按真实日期合并，同一天以当前生活为准；只留最近若干天 ──
+    merged_days = {}
+
+    def _add_day_note(n, start, origin):
+        try:
+            day = int(n.get("story_minutes") or 0) // 1440
+        except Exception:
+            day = 0
+        d = start + timedelta(days=day)
+        new_day = max(0, (d - earliest).days)
+        if new_day in merged_days:
+            return False
+        merged_days[new_day] = {
+            "kind": "day",
+            "text": n.get("text") or "",
+            "status": "open",
+            "importance": int(n.get("importance") or 7),
+            "story_minutes": new_day * 1440,
+            "intensity": 1,
+            "created_at": n.get("created_at") or "",
+            "updated_at": n.get("updated_at") or "",
+            "_origin": origin,
+        }
+        return True
+
+    for i, n in enumerate(t_notes):
+        if (n.get("kind") or "") == "day":
+            _add_day_note(n, target_start, (0, i))
+    for si, src in enumerate(sources):
+        for i, n in enumerate(db.get_life_notes(src["id"], limit=1000)):
+            if (n.get("kind") or "") == "day":
+                _add_day_note(n, src_starts[src["id"]], (1 + si, i))
+    day_notes = sorted(merged_days.values(), key=lambda x: x["story_minutes"])
+    if len(day_notes) > int(LIFE_DAYS_KEEP):
+        day_notes = day_notes[-int(LIFE_DAYS_KEEP):]
+
     # ── 生活记忆：当前优先，旧会话去重 + 封顶；已完成的约定/说开的心结不带 ──
     caps = {"fact": LIFE_NOTES_MAX_FACTS, "self": LIFE_NOTES_MAX_SELF,
             "thread": LIFE_NOTES_MAX_THREADS, "moment": LIFE_NOTES_MAX_MOMENTS,
@@ -224,14 +260,19 @@ def merge(db, target_id, source_ids, delete_sources=True, user_id=None):
         return True
 
     for i, n in enumerate(t_notes):
+        if (n.get("kind") or "") == "day":
+            continue
         _add_note(n, _map_time(n.get("story_minutes"), n.get("created_at"),
                                target_start, earliest), (0, i))
     for si, src in enumerate(sources):
         sid = src["id"]
         start = src_starts[sid]
         for i, n in enumerate(db.get_life_notes(sid, limit=1000)):
+            if (n.get("kind") or "") == "day":
+                continue
             _add_note(n, _map_time(n.get("story_minutes"), n.get("created_at"),
                                    start, earliest), (1 + si, i))
+    merged_notes.extend(day_notes)
     merged_notes.sort(key=lambda n: (n["story_minutes"], n["_origin"]))
 
     # ── 时间线起点/现在 ──
@@ -300,10 +341,16 @@ def merge(db, target_id, source_ids, delete_sources=True, user_id=None):
                          p.get("declared") or 0, p.get("source") or "",
                          p.get("note") or ""))
                     t_npc_names.add(p["name"])
-            # 5) 当前日程按新起点平移天数；同步 key 清空，下一轮重新对齐
+            # 5) 当前日程与未兑现的日计划按新起点平移天数；同步 key 清空，下一轮重新对齐
             if delta_days:
                 conn.execute("UPDATE day_schedules SET day=day+? WHERE conversation_id=?",
                              (int(delta_days), target_id))
+                try:
+                    conn.execute(
+                        "UPDATE day_items SET day=day+?, at_minutes=at_minutes+?"
+                        " WHERE conversation_id=?", (int(delta_days), int(shift), target_id))
+                except Exception:
+                    pass
             conn.execute(
                 "UPDATE conversations SET life_start_date=?, story_minutes=?, story_at=?,"
                 " contact_at=CASE WHEN contact_at>0 THEN contact_at+? ELSE contact_at END,"
@@ -329,5 +376,6 @@ def merge(db, target_id, source_ids, delete_sources=True, user_id=None):
         "messages": len(merged_msgs),
         "events": len(merged_events),
         "life_notes": len(merged_notes),
+        "days": len(day_notes),
         "new_messages": sum(1 for m in merged_msgs if m["_order"][0] > 0),
     }

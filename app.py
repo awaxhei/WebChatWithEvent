@@ -44,6 +44,7 @@ chat_mod.deepseek = deepseek
 event_mod.db = db
 event_mod.deepseek = deepseek
 history_mod.db = db
+history_mod.deepseek = deepseek
 
 app.register_blueprint(auth_bp)
 app.register_blueprint(chat_bp)

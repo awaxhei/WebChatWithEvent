@@ -102,13 +102,14 @@ class ChatDB:
 
                 -- v19：生活记忆（关于青梅的事实 / 还没做完的事 / 值得留下的片段）
                 -- v21：新增 self（尤夏自己的事）与 tension（还没过去的事）
+                -- v23：新增 day（她过完的一天，有时效，最多显示最近几天）
                 -- 和 memories 的区别：memories 是逐条对话流水，life_notes 是提炼过、
                 -- 之后还会用到的「你们之间」的事；对话主模型读的是这一张表。
                 CREATE TABLE IF NOT EXISTS life_notes (
                     id              INTEGER PRIMARY KEY AUTOINCREMENT,
                     conversation_id TEXT NOT NULL,
                     kind            TEXT NOT NULL DEFAULT 'fact'
-                                    CHECK(kind IN ('fact','thread','moment','self','tension')),
+                                    CHECK(kind IN ('fact','thread','moment','self','tension','day')),
                     text            TEXT NOT NULL,
                     status          TEXT NOT NULL DEFAULT 'open'
                                     CHECK(status IN ('open','done')),
@@ -187,6 +188,28 @@ class ChatDB:
                     UNIQUE(conversation_id, day),
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
+
+                -- v23：日计划里今天会发生的具体小事（由排当天日程时一起排出）。
+                -- 到点由生活值守兑现成一条 tier=self 的事件，并落下后果；状态只走 planned → done/skipped。
+                CREATE TABLE IF NOT EXISTS day_items (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id TEXT NOT NULL,
+                    day             INTEGER NOT NULL,
+                    at_minutes      INTEGER NOT NULL,
+                    title           TEXT NOT NULL,
+                    description     TEXT DEFAULT '',
+                    location        TEXT DEFAULT '',
+                    effect          TEXT DEFAULT '{}',
+                    status          TEXT NOT NULL DEFAULT 'planned'
+                                    CHECK(status IN ('planned','done','skipped')),
+                    event_id        INTEGER DEFAULT 0,
+                    created_at      TEXT DEFAULT (datetime('now','localtime')),
+                    updated_at      TEXT DEFAULT (datetime('now','localtime')),
+                    UNIQUE(conversation_id, at_minutes, title),
+                    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_day_items_conv
+                    ON day_items(conversation_id, day, status);
 
                 -- v3：表情包索引（导入即用，缓存自动打标结果）
                 CREATE TABLE IF NOT EXISTS stickers (
@@ -408,6 +431,63 @@ class ChatDB:
                     conn.execute("PRAGMA user_version=22")
             except Exception as e:
                 print(f"[迁移] v22 补列跳过: {e}")
+            # v23：她的日子真的发生。
+            # 1) life_notes 增加 day 类型（她过完的一天；有时效，最多保留最近若干天）；
+            # 2) 新增 day_items：日计划里今天会发生的具体小事，到点由生活值守兑现。
+            try:
+                if version < 23:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS life_notes_v23 ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                        " conversation_id TEXT NOT NULL,"
+                        " kind TEXT NOT NULL DEFAULT 'fact'"
+                        "  CHECK(kind IN ('fact','thread','moment','self','tension','day')),"
+                        " text TEXT NOT NULL,"
+                        " status TEXT NOT NULL DEFAULT 'open'"
+                        "  CHECK(status IN ('open','done')),"
+                        " importance INTEGER DEFAULT 6,"
+                        " story_minutes INTEGER DEFAULT 0,"
+                        " intensity INTEGER DEFAULT 1,"
+                        " created_at TEXT DEFAULT (datetime('now','localtime')),"
+                        " updated_at TEXT DEFAULT (datetime('now','localtime')),"
+                        " FOREIGN KEY (conversation_id) REFERENCES conversations(id)"
+                        "  ON DELETE CASCADE)")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO life_notes_v23"
+                        " (id, conversation_id, kind, text, status, importance,"
+                        "  story_minutes, intensity, created_at, updated_at)"
+                        " SELECT id, conversation_id, kind, text, status, importance,"
+                        "  story_minutes, COALESCE(intensity, 1), created_at, updated_at"
+                        " FROM life_notes")
+                    conn.execute("DROP TABLE life_notes")
+                    conn.execute("ALTER TABLE life_notes_v23 RENAME TO life_notes")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_life_notes_conv"
+                        " ON life_notes(conversation_id, kind, status)")
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS day_items ("
+                        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                        " conversation_id TEXT NOT NULL,"
+                        " day INTEGER NOT NULL,"
+                        " at_minutes INTEGER NOT NULL,"
+                        " title TEXT NOT NULL,"
+                        " description TEXT DEFAULT '',"
+                        " location TEXT DEFAULT '',"
+                        " effect TEXT DEFAULT '{}',"
+                        " status TEXT NOT NULL DEFAULT 'planned'"
+                        "  CHECK(status IN ('planned','done','skipped')),"
+                        " event_id INTEGER DEFAULT 0,"
+                        " created_at TEXT DEFAULT (datetime('now','localtime')),"
+                        " updated_at TEXT DEFAULT (datetime('now','localtime')),"
+                        " UNIQUE(conversation_id, at_minutes, title),"
+                        " FOREIGN KEY (conversation_id) REFERENCES conversations(id)"
+                        "  ON DELETE CASCADE)")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_day_items_conv"
+                        " ON day_items(conversation_id, day, status)")
+                    conn.execute("PRAGMA user_version=23")
+            except Exception as e:
+                print(f"[迁移] v23 日子/日计划跳过: {e}")
 
             # v7：早期自主行动事件没有 tier 标记，按"misc + completed"回填成 self，
             # 否则她自己的动作会被当成"世界发生的事"喂回给她（AI C 产出的 misc 都是 active）
@@ -491,6 +571,20 @@ class ChatDB:
                 (float(active_since), int(limit))).fetchall()
         return [dict(r) for r in rows]
 
+    def get_life_watch_candidates(self, since_ts, limit=2):
+        """生活值守候选（v10.0）：未暂停、最近仍在用的生活。
+
+        与 get_tick_candidates 的区别：窗口从 45 分钟扩到数天——玩家离开后，
+        她的日计划仍要按时兑现、日子仍要收尾；旧会话与暂停的生活不动。
+        """
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, user_id, last_seen_at, last_user_at FROM conversations"
+                " WHERE paused=0 AND last_seen_at>=? AND last_seen_at>0"
+                " ORDER BY last_seen_at DESC LIMIT ?",
+                (float(since_ts), int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
     def get_life_source(self, user_id, exclude_id=""):
         """新会话要接着过的那段生活：最近还在用的会话（优先有消息的）。"""
         with self._get_conn() as conn:
@@ -529,14 +623,14 @@ class ChatDB:
             moved += conn.total_changes
             conn.execute(
                 "INSERT OR IGNORE INTO props"
-                " (conversation_id, location, name, state, updated_at)"
-                " SELECT ?, location, name, state, updated_at FROM props"
+                " (conversation_id, location, name, state, consequence, updated_at)"
+                " SELECT ?, location, name, state, consequence, updated_at FROM props"
                 " WHERE conversation_id=?", (dst_conv, src_conv))
             conn.execute(
                 "INSERT INTO npcs(conversation_id, name, role, location, persona, status,"
-                " created_at, last_spoke_at, phone, declared, source)"
+                " created_at, last_spoke_at, phone, declared, source, note)"
                 " SELECT ?, name, role, location, persona, status, created_at,"
-                " last_spoke_at, phone, declared, source FROM npcs"
+                " last_spoke_at, phone, declared, source, note FROM npcs"
                 " WHERE conversation_id=? AND status='active'"
                 "   AND name NOT LIKE '%尤夏%' AND name NOT LIKE '%青梅%'",
                 (dst_conv, src_conv))
@@ -544,11 +638,24 @@ class ChatDB:
                 "INSERT OR IGNORE INTO day_schedules(conversation_id, day, payload, created_at)"
                 " SELECT ?, day, payload, created_at FROM day_schedules WHERE conversation_id=?",
                 (dst_conv, src_conv))
-            # 生活记忆整段带走；旧的逐句记忆只带值得留的那部分，作为过渡期的兜底
+            # 还没兑现的日计划小事跟着走；已经兑现的已经变成事件一并继承
+            try:
+                conn.execute(
+                    "INSERT OR IGNORE INTO day_items(conversation_id, day, at_minutes,"
+                    " title, description, location, effect, status, event_id,"
+                    " created_at, updated_at)"
+                    " SELECT ?, day, at_minutes, title, description, location, effect,"
+                    " 'planned', 0, created_at, updated_at FROM day_items"
+                    " WHERE conversation_id=? AND status='planned'",
+                    (dst_conv, src_conv))
+            except Exception:
+                pass
+            # 生活记忆整段带走（含心结强度与日子）；旧的逐句记忆只带值得留的那部分，作为过渡期的兜底
             conn.execute(
                 "INSERT INTO life_notes(conversation_id, kind, text, status, importance,"
-                " story_minutes, created_at, updated_at)"
-                " SELECT ?, kind, text, status, importance, story_minutes, created_at, updated_at"
+                " story_minutes, intensity, created_at, updated_at)"
+                " SELECT ?, kind, text, status, importance, story_minutes,"
+                " COALESCE(intensity, 1), created_at, updated_at"
                 " FROM life_notes WHERE conversation_id=? ORDER BY id ASC",
                 (dst_conv, src_conv))
             conn.execute(
@@ -716,9 +823,11 @@ class ChatDB:
     # ----- 事件 -----
     def add_event(self, conv_id, event_type, title, description, status="active", story_time="", tier=""):
         with self._get_conn() as conn:
-            conn.execute("INSERT INTO events(conversation_id, event_type, title, description, status, story_time, tier)"
-                         " VALUES(?,?,?,?,?,?,?)",
-                         (conv_id, event_type, title, description, status, story_time, tier))
+            cur = conn.execute(
+                "INSERT INTO events(conversation_id, event_type, title, description, status, story_time, tier)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (conv_id, event_type, title, description, status, story_time, tier))
+            return cur.lastrowid
 
     def get_events(self, conv_id, limit=30):
         with self._get_conn() as conn:
@@ -1162,6 +1271,144 @@ class ChatDB:
                 "SELECT day, payload, created_at FROM day_schedules"
                 " WHERE conversation_id=? ORDER BY day ASC", (conv_id,)).fetchall()
         return [dict(r) for r in rows]
+
+    # ----- v23：日计划小事（今天会发生的具体事） -----
+    def replace_day_items(self, conv_id, day, items):
+        """写入某天的日计划小事。
+
+        尚未兑现的计划项会被覆盖重排；已经兑现（done）或跳过的保留，
+        这样同一天重排日程不会把已经发生的事再演一遍。
+        """
+        day = int(day)
+        rows = []
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            try:
+                at = int(it.get("at", -1))
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= at < 1440):
+                continue
+            title = str(it.get("title") or "").strip()[:24]
+            if not title:
+                continue
+            desc = str(it.get("description") or "").strip()[:120]
+            loc = str(it.get("location") or "").strip()[:20]
+            try:
+                eff = json.dumps(it.get("effect") or {}, ensure_ascii=False)
+            except Exception:
+                eff = "{}"
+            rows.append((conv_id, day, day * 1440 + at, title, desc, loc, eff))
+        with self._get_conn() as conn:
+            conn.execute(
+                "DELETE FROM day_items WHERE conversation_id=? AND day=? AND status='planned'",
+                (conv_id, day))
+            for r in rows:
+                conn.execute(
+                    "INSERT OR IGNORE INTO day_items"
+                    " (conversation_id, day, at_minutes, title, description, location, effect)"
+                    " VALUES(?,?,?,?,?,?,?)", r)
+        return len(rows)
+
+    def get_day_items(self, conv_id, day=None, status=None, limit=200):
+        where = ["conversation_id=?"]
+        args = [conv_id]
+        if day is not None:
+            where.append("day=?")
+            args.append(int(day))
+        if status:
+            where.append("status=?")
+            args.append(status)
+        args.append(int(limit))
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM day_items WHERE " + " AND ".join(where) +
+                " ORDER BY at_minutes ASC, id ASC LIMIT ?", args).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_day_items(self, conv_id, day=None):
+        where, args = ["conversation_id=?"], [conv_id]
+        if day is not None:
+            where.append("day=?")
+            args.append(int(day))
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM day_items WHERE " + " AND ".join(where),
+                args).fetchone()
+        return int(row["c"]) if row else 0
+
+    def get_pending_day_items(self, conv_id, until_minutes, limit=50):
+        """到点还没兑现的日计划小事（at_minutes <= until）"""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM day_items WHERE conversation_id=? AND status='planned'"
+                " AND at_minutes<=? ORDER BY at_minutes ASC, id ASC LIMIT ?",
+                (conv_id, int(until_minutes), int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_day_item(self, item_id, status="done", event_id=0):
+        with self._get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE day_items SET status=?, event_id=?,"
+                " updated_at=datetime('now','localtime') WHERE id=?",
+                (status, int(event_id or 0), int(item_id)))
+            return cur.rowcount
+
+    # ----- v23：日子记忆（life_notes.kind='day'，每天一条，有时效） -----
+    def upsert_day_note(self, conv_id, day, text, keep=14):
+        """写入/更新某一天的日子小结；只保留最近 keep 天。"""
+        day = int(day)
+        text = (text or "").strip()
+        if not text:
+            return 0
+        base = day * 1440
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM life_notes WHERE conversation_id=? AND kind='day'"
+                " AND story_minutes=? ORDER BY id DESC LIMIT 1",
+                (conv_id, base)).fetchone()
+            if row:
+                conn.execute(
+                    "UPDATE life_notes SET text=?, updated_at=datetime('now','localtime')"
+                    " WHERE id=?", (text, row["id"]))
+                note_id = row["id"]
+            else:
+                cur = conn.execute(
+                    "INSERT INTO life_notes(conversation_id, kind, text, status,"
+                    " importance, story_minutes, intensity) VALUES(?,?,?,?,?,?,?)",
+                    (conv_id, "day", text, "open", 7, base, 1))
+                note_id = cur.lastrowid
+            try:
+                keep_n = max(1, int(keep))
+                rows = conn.execute(
+                    "SELECT id FROM life_notes WHERE conversation_id=? AND kind='day'"
+                    " ORDER BY story_minutes DESC, id DESC", (conv_id,)).fetchall()
+                keep_ids = [r["id"] for r in rows[:keep_n]]
+                if keep_ids:
+                    marks = ",".join("?" for _ in keep_ids)
+                    conn.execute(
+                        "DELETE FROM life_notes WHERE conversation_id=? AND kind='day'"
+                        " AND id NOT IN (" + marks + ")",
+                        [conv_id] + keep_ids)
+            except Exception:
+                pass
+        return note_id
+
+    def get_day_notes(self, conv_id, limit=30):
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM life_notes WHERE conversation_id=? AND kind='day'"
+                " ORDER BY story_minutes DESC, id DESC LIMIT ?",
+                (conv_id, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_day_notes(self, conv_id):
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM life_notes WHERE conversation_id=?"
+                " AND kind='day'", (conv_id,)).fetchone()
+        return int(row["c"]) if row else 0
 
     # ----- v11：地点里的实物 -----
     def get_props(self, conv_id, location, limit=12):
